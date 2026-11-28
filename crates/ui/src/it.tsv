@@ -360,3 +360,18 @@ the exported library has no songs	la libreria esportata non contiene brani
 the exported library is too large	la libreria esportata è troppo grande
 the catalogue is too large to be saved	il catalogo è troppo grande per essere salvato
 ~ stands for your home folder.	~ sta per la tua cartella personale.
+Add a Folder	Aggiungi una cartella
+Leave the songs where they are	Lascia i brani dove sono
+Copy the songs into the library folder	Copia i brani nella cartella della libreria
+The copies are in the library folder, and the computers that share it have them too.	Le copie stanno nella cartella della libreria, e le hanno anche i computer che la condividono.
+The songs play from this folder, on this computer only; the other computers see them as songs without a file. Songs that are only in the cloud are downloaded when played. The folder can be taken away in Settings.	I brani suonano da questa cartella, solo su questo computer; gli altri computer li vedono come brani senza file. I brani che sono solo nel cloud vengono scaricati quando si ascoltano. La cartella si può togliere nelle Impostazioni.
+Folders added without copying	Cartelle aggiunte senza copiarle
+Take Away	Togli
+Take Away {}	Togli {}
+Their songs stay in the library, without a file on this computer.	I loro brani restano nella libreria, senza file su questo computer.
+Songs added from the folder: {}	Brani aggiunti dalla cartella: {}
+that folder was not added	quella cartella non era stata aggiunta
+the folder cannot be read	la cartella non si può leggere
+it is not a folder	non è una cartella
+it is inside the library folder, whose songs are there already	è dentro la cartella della libreria, i cui brani ci sono già
+that folder was added already	quella cartella è già stata aggiunta

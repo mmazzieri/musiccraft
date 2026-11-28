@@ -59,6 +59,11 @@ artwork id (`art`) is kept with a link. Signing out of Spotify forgets its links
 When a scan finds a file with the same names and a length within five seconds, the song takes it and keeps
 its id. Programs that know only songs with files pass these records over.
 
+A folder added without copying is a setting of one computer. Its songs are songs without a file in the
+catalogue, made and matched the same way, so the other computers know them by the same id; the computer that
+added the folder plays them from there. Where they are is never written to the shared folder: it stays in that
+computer's own data folder (`kept-in-place.json`), with the tags read at the last scan.
+
 ## Songs
 
 A song's id is made from its path below `Music/`, so two computers that find the same new file give it the

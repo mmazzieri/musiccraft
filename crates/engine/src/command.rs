@@ -95,6 +95,15 @@ pub enum Command {
         paths: Vec<PathBuf>,
     },
     Scan,
+    /// Puts a folder's songs in the library without copying them: they play from where they are,
+    /// on this computer only.
+    FolderAdd {
+        path: PathBuf,
+    },
+    /// Stops taking songs from a folder added without copying; they stay as songs without a file.
+    FolderRemove {
+        path: PathBuf,
+    },
     /// Keeps songs of a service in the library. They stay when the service changes.
     LibraryAdd {
         items: Vec<Item>,

@@ -130,3 +130,33 @@ fn even_volume_is_switched_from_the_controls_menu() {
         assert_eq!(h.state().engine.settings.even_volume, on);
     }
 }
+
+/// File › Add Folder to Library asks whether to copy the songs or leave them where they are,
+/// leaving them by default; the folder is then listed in Settings, where a named button takes it
+/// away.
+#[test]
+fn a_folder_is_added_without_copying_and_taken_away_in_settings() {
+    let _one = alone();
+    let place = tempfile::tempdir().unwrap();
+    let mut h = window_with("songs", true);
+    h.get_by_role_and_label(Role::Button, "File").click();
+    h.run_steps(3);
+    h.get_by_label("Add Folder to Library…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Folder to add").type_text(&place.path().display().to_string());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.run_steps(3);
+    let leave = h.get_by_role_and_label(Role::RadioButton, "Leave the songs where they are");
+    assert_eq!(leave.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.run_steps(3);
+    assert_eq!(h.state().engine.settings.folders.len(), 1);
+    assert!(h.query_by_label("Leave the songs where they are").is_none(), "the dialog closes");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run_steps(3);
+    let shown = h.state().engine.settings.folders[0].display().to_string();
+    h.get_by_role_and_label(Role::Button, &format!("Take Away {shown}")).click();
+    h.run_steps(3);
+    assert!(h.state().engine.settings.folders.is_empty());
+}

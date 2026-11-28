@@ -37,6 +37,8 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
   - Add songs from a service, by hand, or from a CSV list with title and artist columns.
 - **Import**: the library iTunes or Apple Music export as XML (*File › Library › Export Library…*), with files,
   stars, love, play counts, dates and playlists. Importing again adds nothing twice.
+- **Add a folder** by copying its songs into the library, or leaving them where they are: then they play from
+  there on this computer, and are songs without a file for the others. Settings lists those folders.
 - **Playlists**: ordinary and smart ones (rules with all/any, limit and order), M3U/M3U8 and PLS in, M3U8 out.
 - **Shared folder**: each computer writes only its own catalogue files
   ([format](docs/library-format.md)). Songs that are still only in the cloud are listed without downloading

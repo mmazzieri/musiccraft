@@ -13,7 +13,7 @@ use musiccraft_library::model::Info;
 use musiccraft_library::query::Sort;
 use musiccraft_library::smart::{FIELDS, Field, Op, Rule, Rules};
 use musiccraft_library::{Item, default_folder};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A text of the tag editor: its first value and the one typed.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -46,6 +46,7 @@ pub enum Dialog {
     Soloist { path: String, key: String },
     ImportLibrary,
     Incoming { incoming: Incoming, copy: bool },
+    AddFolder { path: PathBuf, copy: bool },
     Song { title: String, artist: String, album: String },
     Link { id: String, service: Service, song: Box<Info>, query: String, asked: String, page: String },
     TypePath { want: Want, path: String, missing: bool },
@@ -374,6 +375,28 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             let (yes, no) = buttons(app, ui, app.lang.t("Import"), true);
             if yes {
                 app.cmd(Command::ExportedImport { path: i.path.clone(), copy: *copy });
+            }
+            !(yes || no)
+        }
+        Dialog::AddFolder { path, copy } => {
+            ui.heading(app.lang.t("Add a Folder"));
+            ui.label(egui::RichText::new(path.display().to_string()).monospace());
+            ui.add_space(4.0);
+            ui.radio_value(copy, false, app.lang.t("Leave the songs where they are"));
+            ui.radio_value(copy, true, app.lang.t("Copy the songs into the library folder"));
+            let note = if *copy {
+                app.lang.t("The copies are in the library folder, and the computers that share it have them too.")
+            } else {
+                app.lang.t("The songs play from this folder, on this computer only; the other computers see them as songs without a file. Songs that are only in the cloud are downloaded when played. The folder can be taken away in Settings.")
+            };
+            ui.label(egui::RichText::new(note).color(weak));
+            let (yes, no) = buttons(app, ui, app.lang.t("Add"), true);
+            if yes {
+                if *copy {
+                    app.cmd(Command::Import { paths: vec![path.clone()] });
+                } else {
+                    app.cmd(Command::FolderAdd { path: path.clone() });
+                }
             }
             !(yes || no)
         }
@@ -785,6 +808,31 @@ fn settings(app: &mut App, ui: &mut Ui) -> bool {
     }
     for (path, why) in app.engine.unreadable.iter().take(3) {
         ui.label(egui::RichText::new(format!("{path}: {why}")).color(tokens(ui).error));
+    }
+    if !app.engine.settings.folders.is_empty() {
+        ui.add_space(10.0);
+        ui.label(app.lang.t("Folders added without copying"));
+        let mut gone = None;
+        for f in &app.engine.settings.folders {
+            ui.horizontal(|ui| {
+                let shown = f.display().to_string();
+                ui.label(egui::RichText::new(&shown).monospace());
+                let b = ui.button(app.lang.t("Take Away"));
+                // Each button says which folder it takes away.
+                let name = app.lang.f("Take Away {}", &shown);
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                if b.clicked() {
+                    gone = Some(f.clone());
+                }
+            });
+        }
+        ui.label(
+            egui::RichText::new(app.lang.t("Their songs stay in the library, without a file on this computer."))
+                .color(weak),
+        );
+        if let Some(path) = gone {
+            app.cmd(Command::FolderRemove { path });
+        }
     }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
