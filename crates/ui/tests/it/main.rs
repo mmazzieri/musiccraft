@@ -113,3 +113,20 @@ fn a_path_is_typed_when_there_is_no_file_chooser() {
     h.run_steps(3);
     assert!(h.query_by_label("File or folder to add").is_none());
 }
+
+/// Controls › Even Volume is a named checkbox that turns the setting on and off.
+#[test]
+fn even_volume_is_switched_from_the_controls_menu() {
+    let _one = alone();
+    let mut h = window("songs");
+    assert!(!h.state().engine.settings.even_volume);
+    for on in [true, false] {
+        h.get_by_role_and_label(Role::Button, "Controls").click();
+        h.run_steps(3);
+        let item = h.get_by_role_and_label(Role::CheckBox, "Even Volume");
+        assert_eq!(item.accesskit_node().toggled().is_some_and(|t| t == egui::accesskit::Toggled::True), !on);
+        item.click();
+        h.run_steps(3);
+        assert_eq!(h.state().engine.settings.even_volume, on);
+    }
+}
