@@ -28,6 +28,8 @@ pub struct ScanResult {
     pub failed: Vec<(String, String)>,
     /// Songs in the folders this computer keeps in place, outside `Music/`.
     pub outside: Vec<Outside>,
+    /// What is kept of those folders that could not be listed.
+    pub carried: Kept,
 }
 
 /// A song file in a folder kept in place, outside `Music/`. It is known to this computer only.
@@ -60,12 +62,15 @@ struct Seen {
 
 impl Kept {
     /// Remembers what each song file turned out to be: `ids` are in the order of `found`.
-    pub fn new(found: &[Outside], ids: &[Option<String>]) -> Kept {
+    /// `carried` is what is kept of folders that could not be listed.
+    pub fn new(found: &[Outside], ids: &[Option<String>], carried: Kept) -> Kept {
         let pairs = found.iter().zip(ids).filter_map(|(o, id)| {
             let seen = Seen { size: o.size, time: o.time, info: o.info.clone(), id: id.clone()? };
             Some((o.path.to_string_lossy().into_owned(), seen))
         });
-        Kept(pairs.collect())
+        let mut all = carried.0;
+        all.extend(pairs);
+        Kept(all)
     }
 }
 
@@ -131,12 +136,17 @@ pub fn run(music: &Path, known: &HashMap<String, Info>, cache: &Cache, progress:
 /// are new or changed since `kept` was written, and never of files that are only in the cloud. A
 /// folder that cannot be listed (unplugged, unmounted) is said in `failed`, and its songs are not
 /// found, so they become songs without a file until it is back. At most `MOST_FILES` files.
-pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outside>, Vec<(String, String)>) {
+/// What was known of the files of a folder that cannot be listed now is given back in the third
+/// place, to be kept, so that its songs are the same songs when it is back.
+pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outside>, Vec<(String, String)>, Kept) {
     let mut listed = ScanResult::default();
     let mut files = Vec::new();
+    let mut carried = Kept::default();
     for dir in dirs {
         if std::fs::read_dir(dir).is_err() {
             listed.failed.push((dir.display().to_string(), "the folder cannot be read".to_owned()));
+            let away = kept.0.iter().filter(|(p, _)| Path::new(p.as_str()).starts_with(dir));
+            carried.0.extend(away.map(|(p, s)| (p.clone(), s.clone())));
             continue;
         }
         walk(dir, "", 0, &mut files, &mut listed, progress);
@@ -177,7 +187,7 @@ pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outsi
         let id = before.map(|b| b.id.clone());
         out.push(Outside { path: f.path, info, cloud: f.cloud, id, fresh, size: f.size, time: f.time });
     }
-    (out, failed)
+    (out, failed, carried)
 }
 
 fn walk(dir: &Path, rel: &str, depth: usize, files: &mut Vec<Found>, out: &mut ScanResult, progress: &Progress) {

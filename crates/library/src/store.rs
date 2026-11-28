@@ -844,8 +844,15 @@ impl Library {
             }
             let record = format!("track/{id}");
             let old: Option<Info> = self.field(&record, "info");
-            if o.fresh && old.as_ref().is_some_and(|old| old.path.is_empty() && *old != info) {
+            if o.fresh
+                && let Some(old) = old.filter(|old| old.path.is_empty() && *old != info)
+            {
                 self.set(Section::Tracks, &record, "info", serde_json::to_value(&info).unwrap_or(Value::Null));
+                // The song is now known by its new names, and its old ones are free for another.
+                if by_key.get(&song_key(&old)) == Some(&id) {
+                    by_key.remove(&song_key(&old));
+                }
+                by_key.insert(song_key(&info), id.clone());
             }
             let presence = if o.cloud { Presence::Cloud } else { Presence::Here };
             self.outside.insert(id.clone(), (o.path.clone(), presence));
@@ -1410,7 +1417,7 @@ mod tests {
         let dirs = vec![away.path().to_owned(), away.path().join("Ada")];
         let mut a = open(shared.path(), la.path(), "aaa");
         a.apply_scan(ScanResult::default());
-        let (found, failed) = outside(&dirs, &Kept::default(), &Progress::default());
+        let (found, failed, _) = outside(&dirs, &Kept::default(), &Progress::default());
         assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(found.len(), 2, "a folder inside another does not list its songs twice");
         let (added, ids) = a.apply_outside(&found);
@@ -1430,7 +1437,7 @@ mod tests {
         assert!(b.file(&id).is_none());
 
         let progress = Progress::default();
-        let (again, _) = outside(&dirs, &Kept::new(&found, &ids), &progress);
+        let (again, _, _) = outside(&dirs, &Kept::new(&found, &ids, Kept::default()), &progress);
         assert_eq!(progress.read.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing is read again");
         assert!(again.iter().all(|o| o.id.is_some() && !o.fresh));
         assert_eq!(a.apply_outside(&again), (0, ids.clone()));
@@ -1457,8 +1464,15 @@ mod tests {
         assert!(kept.contains(&Some(id.clone())), "and is remembered as removed");
 
         let other = ids[1].clone().unwrap();
-        let (gone, failed) = outside(&[away.path().join("unplugged")], &Kept::default(), &Progress::default());
+        // Unplugged: nothing is found, but what was known of its files is kept for its return.
+        let kept = Kept::new(&found, &ids, Kept::default());
+        std::fs::rename(away.path().join("Ada"), away.path().join("Ada fuori")).unwrap();
+        let (gone, failed, carried) = outside(&[away.path().join("Ada")], &kept, &Progress::default());
         assert_eq!((gone.len(), failed.len()), (0, 1));
+        let back = Kept::new(&gone, &[], carried);
+        std::fs::rename(away.path().join("Ada fuori"), away.path().join("Ada")).unwrap();
+        let (found_again, _, _) = outside(&dirs, &back, &Progress::default());
+        assert!(found_again.iter().all(|o| o.id.is_some()), "its songs are the same songs when it is back");
         a.apply_outside(&gone);
         assert_eq!(a.track(&other).unwrap().presence, Presence::Stream);
         assert!(a.file(&other).is_none());

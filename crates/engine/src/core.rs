@@ -366,8 +366,9 @@ impl Engine {
             {
                 let kept: Kept =
                     std::fs::read(kept).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                let (found, failed) = scan::outside(&folders, &kept, &p);
+                let (found, failed, carried) = scan::outside(&folders, &kept, &p);
                 r.outside = found;
+                r.carried = carried;
                 r.failed.extend(failed);
             }
             tx.send(Event::Scan(result)).ok();
@@ -417,6 +418,7 @@ impl Engine {
                         self.unreadable = std::mem::take(&mut r.failed);
                         let cache = std::mem::take(&mut r.cache);
                         let outside = std::mem::take(&mut r.outside);
+                        let carried = std::mem::take(&mut r.carried);
                         lib.apply_scan(r);
                         let (added, ids) = lib.apply_outside(&outside);
                         brought = Some(added);
@@ -424,7 +426,7 @@ impl Engine {
                             // Without the cache the next scan only reads more.
                             craft_atomic::atomic_write(&cache_path, &bytes).ok();
                         }
-                        if let Ok(bytes) = serde_json::to_vec(&Kept::new(&outside, &ids)) {
+                        if let Ok(bytes) = serde_json::to_vec(&Kept::new(&outside, &ids, carried)) {
                             craft_atomic::atomic_write(&lib.kept_path(), &bytes).ok();
                         }
                     }
@@ -1757,7 +1759,7 @@ impl Engine {
                 continue;
             }
             let wanted = e.location.replace('\\', "/").to_lowercase();
-            let at = whole(&dir.join(&e.location));
+            let at = whole(&lexical(&dir.join(&e.location)));
             // The longest tail of the path that is a path in the library.
             let parts: Vec<&str> = wanted.split('/').collect();
             let found =
@@ -1991,6 +1993,22 @@ fn link_to(service: &str, e: &Entry) -> Link {
 /// What a song is on a service, unless it was looked for in vain long ago.
 fn fresh_link<'a>(t: &'a Track, service: &str) -> Option<&'a Link> {
     t.links.get(service).filter(|l| l.chosen || !l.id.is_empty() || now_ms().saturating_sub(l.at) < FORGET_MS)
+}
+
+/// A path with its `.` and `..` parts worked out by name, without asking the disk.
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn millis(d: Duration) -> u64 {
