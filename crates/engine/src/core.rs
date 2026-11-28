@@ -13,7 +13,7 @@ use crate::settings::{ServerAccount, Settings, device_name};
 use musiccraft_library::import::Report;
 use musiccraft_library::model::{Info, Link, Presence};
 use musiccraft_library::query::{self, Search};
-use musiccraft_library::scan::{self, Cache, Progress, ScanResult};
+use musiccraft_library::scan::{self, Cache, Kept, Progress, ScanResult};
 use musiccraft_library::{Item, Library, Meta, Source, Track, m3u, now_ms, tags};
 use musiccraft_player::{Input, Player, Status};
 use musiccraft_services::soloist::{self, Soloist};
@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const SCAN_EVERY: Duration = Duration::from_secs(900);
+/// Folders added without copying, at most.
+const MOST_FOLDERS: usize = 64;
 /// The next song is made ready this long before the current one ends.
 const PRELOAD_MS: u64 = 8_000;
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
@@ -175,6 +177,8 @@ pub struct Engine {
     rx: Receiver<Event>,
     scan: Option<Arc<Progress>>,
     scan_again: bool,
+    /// A folder was added without copying: the scan that follows says how many songs it brought.
+    announce: bool,
     import: Option<Arc<Progress>>,
     import_total: usize,
     reading: bool,
@@ -255,6 +259,7 @@ impl Engine {
             rx,
             scan: None,
             scan_again: false,
+            announce: false,
             import: None,
             import_total: 0,
             reading: false,
@@ -351,10 +356,22 @@ impl Engine {
         let progress = Arc::new(Progress::default());
         let (music, known, tx, p, cache) =
             (lib.music_dir(), lib.known(), self.tx.clone(), progress.clone(), self.cache_path());
+        let (folders, kept) = (self.settings.folders.clone(), lib.kept_path());
         let started = crate::spawn("scan", move || {
             let cache: Cache =
                 std::fs::read(cache).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            tx.send(Event::Scan(scan::run(&music, &known, &cache, &p))).ok();
+            let mut result = scan::run(&music, &known, &cache, &p);
+            if let Some(r) = &mut result
+                && !folders.is_empty()
+            {
+                let kept: Kept =
+                    std::fs::read(kept).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                let (found, failed, carried) = scan::outside(&folders, &kept, &p);
+                r.outside = found;
+                r.carried = carried;
+                r.failed.extend(failed);
+            }
+            tx.send(Event::Scan(result)).ok();
         });
         self.scanned = Instant::now();
         match started {
@@ -394,18 +411,32 @@ impl Engine {
         match e {
             Event::Scan(result) => {
                 self.scan = None;
+                let cache_path = self.cache_path();
+                let mut brought = None;
                 match (result, &mut self.lib) {
                     (Some(mut r), Some(lib)) => {
                         self.unreadable = std::mem::take(&mut r.failed);
                         let cache = std::mem::take(&mut r.cache);
+                        let outside = std::mem::take(&mut r.outside);
+                        let carried = std::mem::take(&mut r.carried);
                         lib.apply_scan(r);
+                        let (added, ids) = lib.apply_outside(&outside);
+                        brought = Some(added);
                         if let Ok(bytes) = serde_json::to_vec(&cache) {
                             // Without the cache the next scan only reads more.
-                            craft_atomic::atomic_write(&self.cache_path(), &bytes).ok();
+                            craft_atomic::atomic_write(&cache_path, &bytes).ok();
+                        }
+                        if let Ok(bytes) = serde_json::to_vec(&Kept::new(&outside, &ids, carried)) {
+                            craft_atomic::atomic_write(&lib.kept_path(), &bytes).ok();
                         }
                     }
                     (None, Some(_)) => self.error("The music folder could not be read: {}", ""),
                     _ => {}
+                }
+                // Said once the scan that saw the new folder is done.
+                if let Some(added) = brought.filter(|_| self.announce && !self.scan_again) {
+                    self.announce = false;
+                    self.notice("Songs added from the folder: {}", &added.to_string(), false);
                 }
                 if std::mem::take(&mut self.scan_again) {
                     self.start_scan();
@@ -1395,6 +1426,17 @@ impl Engine {
                 self.lib_mut()?;
                 self.start_scan();
             }
+            Command::FolderAdd { path } => return self.add_folder(path),
+            Command::FolderRemove { path } => {
+                let before = self.settings.folders.len();
+                self.change_settings(|s| s.folders.retain(|f| *f != path));
+                if self.settings.folders.len() == before {
+                    return Err("that folder was not added".to_owned());
+                }
+                if self.lib.is_some() {
+                    self.start_scan();
+                }
+            }
             Command::LibraryAdd { items } => {
                 let (kept, added) = self.keep(items)?;
                 let ids: Vec<&String> = kept.iter().filter(|i| i.source == Source::Local).map(|i| &i.id).collect();
@@ -1668,6 +1710,31 @@ impl Engine {
         Ok(json!({ "started": true }))
     }
 
+    /// Keeps a folder's songs in the library where they are, on this computer.
+    fn add_folder(&mut self, path: PathBuf) -> Result<Value, String> {
+        let root = self.lib_mut()?.root().to_owned();
+        let real = std::fs::canonicalize(&path).map_err(|_| "the folder cannot be read".to_owned())?;
+        if !real.is_dir() {
+            return Err("it is not a folder".to_owned());
+        }
+        // Kept as the person gave it, which reads better than the system's own form on Windows.
+        let path = if path.is_absolute() { path } else { real.clone() };
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        if real.starts_with(&root) {
+            return Err("it is inside the library folder, whose songs are there already".to_owned());
+        }
+        if self.settings.folders.contains(&path) {
+            return Err("that folder was added already".to_owned());
+        }
+        if self.settings.folders.len() >= MOST_FOLDERS {
+            return Err(format!("at most {MOST_FOLDERS} folders can be added without copying"));
+        }
+        self.change_settings(|s| s.folders.push(path));
+        self.announce = true;
+        self.start_scan();
+        Ok(json!({ "folders": self.settings.folders.len() }))
+    }
+
     /// Reads a playlist file; its entries are matched with the library by path, then by title.
     fn import_playlist(&mut self, path: &Path) -> Result<Value, String> {
         let bytes = std::fs::read(path).map_err(text)?;
@@ -1679,6 +1746,11 @@ impl Engine {
             .filter(|t| !t.info.path.is_empty())
             .map(|t| (t.info.path.to_lowercase(), t.id.clone()))
             .collect();
+        // Songs in folders kept in place are named by their whole path, as an export writes them.
+        let whole = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+        let outside: HashMap<String, String> =
+            lib.outside_files().map(|(id, p)| (whole(&lexical(p)), id.to_owned())).collect();
+        let dir = path.parent().map(Path::to_owned).unwrap_or_default();
         let mut missing = 0usize;
         let mut items = Vec::new();
         for e in &entries {
@@ -1688,9 +1760,11 @@ impl Engine {
                 continue;
             }
             let wanted = e.location.replace('\\', "/").to_lowercase();
+            let at = whole(&lexical(&dir.join(&e.location)));
             // The longest tail of the path that is a path in the library.
             let parts: Vec<&str> = wanted.split('/').collect();
-            let found = (0..parts.len()).find_map(|i| by_path.get(&parts.get(i..)?.join("/")));
+            let found =
+                outside.get(&at).or_else(|| (0..parts.len()).find_map(|i| by_path.get(&parts.get(i..)?.join("/"))));
             match found {
                 Some(id) => items.push(Item::local(id)),
                 None => missing += 1,
@@ -1922,6 +1996,22 @@ fn fresh_link<'a>(t: &'a Track, service: &str) -> Option<&'a Link> {
     t.links.get(service).filter(|l| l.chosen || !l.id.is_empty() || now_ms().saturating_sub(l.at) < FORGET_MS)
 }
 
+/// A path with its `.` and `..` parts worked out by name, without asking the disk.
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
@@ -2018,6 +2108,55 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(b.picture(&item, &meta).is_some(), "the picture inside the file is shown");
+    }
+
+    /// A folder added without copying: its songs are in the library and play from where they are,
+    /// nothing is copied, an edit goes into the file there, and once the folder is taken away they
+    /// stay as songs without a file.
+    #[test]
+    fn a_folder_is_added_without_copying() {
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        crate::demo::write_album(outside.path(), 0, 3, 1).unwrap();
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.settle(Duration::from_secs(30));
+        let inside = root.path().join("Music");
+        assert!(e.run(Command::FolderAdd { path: inside }).is_err(), "the library's own folder is refused");
+        let path = outside.path().to_owned();
+        e.run(Command::FolderAdd { path: path.clone() }).unwrap();
+        assert!(e.run(Command::FolderAdd { path: path.clone() }).is_err(), "a folder is added once");
+        e.settle(Duration::from_secs(30));
+        assert!(e.notices.iter().any(|n| n.text == "Songs added from the folder: {}" && n.detail == "3"));
+        let all = songs(&mut e, "");
+        assert_eq!(all.len(), 3);
+        let id = all[0]["id"].as_str().unwrap().to_owned();
+        let file = e.library().unwrap().file(&id).unwrap();
+        assert!(file.starts_with(outside.path()), "{file:?}");
+        let copied = walkdir(&root.path().join("Music"));
+        assert_eq!(copied, 0, "nothing is copied into the library");
+        let tags = TagEdit { title: Some("Titolo nuovo".into()), ..TagEdit::default() };
+        e.run(Command::Edit { ids: vec![id.clone()], tags }).unwrap();
+        assert_eq!(musiccraft_library::tags::read(&file, "x.mp3").unwrap().title, "Titolo nuovo");
+        // A playlist exported with these songs is read back to the same songs.
+        let list = e.run(Command::PlaylistNew { name: "Fuori".into(), items: vec![Item::local(&id)] }).unwrap();
+        let m3u = dir.path().join("Fuori.m3u8");
+        e.run(Command::PlaylistExport { id: list["id"].as_str().unwrap().to_owned(), path: m3u.clone() }).unwrap();
+        assert_eq!(e.run(Command::PlaylistImport { path: m3u }).unwrap()["songs"], 1);
+        e.run(Command::FolderRemove { path }).unwrap();
+        e.settle(Duration::from_secs(30));
+        assert_eq!(songs(&mut e, "").len(), 3, "the songs stay");
+        assert!(e.library().unwrap().file(&id).is_none());
+        assert!(e.library().unwrap().track(&id).unwrap().presence.needs_service());
+    }
+
+    /// Files below a folder.
+    fn walkdir(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| if e.path().is_dir() { walkdir(&e.path()) } else { 1 })
+            .sum()
     }
 
     /// A stand-in for a personal server that has one song, whatever is asked.

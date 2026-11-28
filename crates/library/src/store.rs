@@ -8,7 +8,11 @@
 
 use crate::model::{Info, Item, Link, Playlist, Presence, Station, Track};
 use crate::names::song_key;
-use crate::{now_ms, scan::ScanResult, smart::Rules};
+use crate::{
+    now_ms,
+    scan::{Outside, ScanResult},
+    smart::Rules,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -134,6 +138,9 @@ pub struct Library {
     seen: BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
     presence: HashMap<String, Presence>,
     aliases: HashMap<String, PathBuf>,
+    /// Songs this computer plays from folders kept in place, outside `Music/`, by id; never
+    /// written to the shared folder.
+    outside: HashMap<String, (PathBuf, Presence)>,
     scanned: bool,
     warnings: Vec<String>,
     clock: u64,
@@ -179,6 +186,7 @@ impl Library {
             seen: BTreeMap::new(),
             presence: HashMap::new(),
             aliases: HashMap::new(),
+            outside: HashMap::new(),
             scanned: false,
             warnings: Vec::new(),
             clock: 0,
@@ -268,6 +276,16 @@ impl Library {
 
     pub fn music_dir(&self) -> PathBuf {
         self.root.join("Music")
+    }
+
+    /// The songs this computer plays from folders kept in place, with their files.
+    pub fn outside_files(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.outside.iter().map(|(id, (p, _))| (id.as_str(), p.as_path()))
+    }
+
+    /// Where this computer keeps what the last scan of its folders kept in place found.
+    pub fn kept_path(&self) -> PathBuf {
+        self.local.join("kept-in-place.json")
     }
 
     fn own_path(&self, section: Section) -> PathBuf {
@@ -419,11 +437,13 @@ impl Library {
             loved: self.field(&key, "loved").unwrap_or(false),
             rating: self.field::<u8>(&key, "rating").unwrap_or(0).min(5),
             links: self.links(&key),
-            presence: match self.presence.get(&info.path) {
+            presence: match (self.presence.get(&info.path), self.outside.get(id)) {
+                // Its file in `Music/` comes first; else the one kept in place.
+                (None, Some((_, p))) => *p,
                 _ if info.path.is_empty() => Presence::Stream,
-                Some(p) => *p,
-                None if self.scanned => Presence::Missing,
-                None => Presence::Here,
+                (Some(p), _) => *p,
+                (None, None) if self.scanned => Presence::Missing,
+                (None, None) => Presence::Here,
             },
             info,
             ..Track::default()
@@ -505,12 +525,7 @@ impl Library {
             let isrc = info.isrc.to_ascii_uppercase();
             let known = by_isrc.get(&isrc).filter(|_| !isrc.is_empty()).or_else(|| by_key.get(&key)).cloned();
             let id = known.unwrap_or_else(|| {
-                // From the names, so two computers that add it at once give it the same id.
-                let id: String = Sha256::digest(format!("song\0{key}").as_bytes())
-                    .iter()
-                    .take(16)
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
+                let id = song_id(&key);
                 let record = format!("track/{id}");
                 added += 1;
                 if self.field::<bool>(&record, "removed").unwrap_or(false) {
@@ -671,8 +686,14 @@ impl Library {
     }
 
     /// The song's file. The path comes from a shared file, so it is checked to stay in `Music/`.
+    /// A song without a file there may have one in a folder this computer keeps in place.
     pub fn file(&self, id: &str) -> Option<PathBuf> {
         let rel = &self.tracks.get(id)?.info.path;
+        if let Some((p, _)) = self.outside.get(id)
+            && (rel.is_empty() || !self.presence.contains_key(rel))
+        {
+            return Some(p.clone());
+        }
         match self.aliases.get(rel) {
             Some(p) => Some(p.clone()),
             None => resolve(&self.root, rel),
@@ -758,6 +779,89 @@ impl Library {
         added
     }
 
+    /// Takes in the songs found in the folders this computer keeps in place, outside `Music/`.
+    /// They go in the catalogue as songs without a file, so that every computer knows them by the
+    /// same id, and play here from where they are. A song that has its file in `Music/` keeps it, a
+    /// removed song stays removed, and a file of a song without a file becomes its file here.
+    /// Gives back how many songs were added, and the song of each file, in order.
+    pub fn apply_outside(&mut self, found: &[Outside]) -> (usize, Vec<Option<String>>) {
+        self.outside.clear();
+        self.rebuild();
+        let mut by_key: HashMap<String, String> = HashMap::new();
+        for t in self.tracks.values() {
+            by_key.insert(song_key(&t.info), t.id.clone());
+        }
+        let now = now_ms();
+        let (mut added, mut ids) = (0, Vec::new());
+        for o in found {
+            let mut info = o.info.clone();
+            info.path.clear();
+            // A removed song stays removed, whatever its tags say now.
+            if let Some(id) = &o.id
+                && self.field::<bool>(&format!("track/{id}"), "removed").unwrap_or(false)
+            {
+                ids.push(Some(id.clone()));
+                continue;
+            }
+            // The same file stays the same song when its tags change.
+            let before = o.id.as_ref().filter(|id| self.tracks.contains_key(*id));
+            // Another recording of the same names, longer or shorter, is another song.
+            let close = |id: &String| {
+                let ms = self.tracks.get(id).map_or(0, |t| t.info.duration_ms);
+                ms == 0 || info.duration_ms == 0 || ms.abs_diff(info.duration_ms) <= 5_000
+            };
+            let named = by_key.get(&song_key(&info)).filter(|id| close(id));
+            let other = by_key.contains_key(&song_key(&info)) && named.is_none();
+            let id = match before.or(named) {
+                Some(id) => id.clone(),
+                None => {
+                    let key = if other {
+                        format!("{}\0{}", song_key(&info), info.duration_ms / 1000)
+                    } else {
+                        song_key(&info)
+                    };
+                    let id = song_id(&key);
+                    let record = format!("track/{id}");
+                    if self.field::<bool>(&record, "removed").unwrap_or(false) {
+                        ids.push(None);
+                        continue;
+                    }
+                    if self.field::<Info>(&record, "info").is_none() {
+                        let v = serde_json::to_value(&info).unwrap_or(Value::Null);
+                        self.set(Section::Tracks, &record, "info", v);
+                        self.set(Section::Tracks, &record, "added", Value::from(now));
+                        added += 1;
+                    }
+                    by_key.entry(song_key(&info)).or_insert_with(|| id.clone());
+                    id
+                }
+            };
+            let here = self.tracks.get(&id).is_some_and(|t| !t.info.path.is_empty() && !t.presence.needs_service());
+            if here || self.outside.contains_key(&id) {
+                // Its file in `Music/`, or another copy, plays it.
+                ids.push(Some(id));
+                continue;
+            }
+            let record = format!("track/{id}");
+            let old: Option<Info> = self.field(&record, "info");
+            if o.fresh
+                && let Some(old) = old.filter(|old| old.path.is_empty() && *old != info)
+            {
+                self.set(Section::Tracks, &record, "info", serde_json::to_value(&info).unwrap_or(Value::Null));
+                // The song is now known by its new names, and its old ones are free for another.
+                if by_key.get(&song_key(&old)) == Some(&id) {
+                    by_key.remove(&song_key(&old));
+                }
+                by_key.insert(song_key(&info), id.clone());
+            }
+            let presence = if o.cloud { Presence::Cloud } else { Presence::Here };
+            self.outside.insert(id.clone(), (o.path.clone(), presence));
+            ids.push(Some(id));
+        }
+        self.rebuild();
+        (added, ids)
+    }
+
     /// The id of a new file. It follows from the path, so two computers that find the same file
     /// at the same time give it the same id.
     fn free_id(&self, info: &Info) -> String {
@@ -779,7 +883,7 @@ impl Library {
     /// Changes a song's tags, in the file and in the library.
     pub fn edit(&mut self, id: &str, change: impl FnOnce(&mut Info)) -> Result<(), LibraryError> {
         let track = self.tracks.get(id).ok_or(LibraryError::NoTrack)?;
-        if track.info.path.is_empty() {
+        if track.info.path.is_empty() && !self.outside.contains_key(id) {
             let mut info = track.info.clone();
             change(&mut info);
             info.path.clear();
@@ -809,7 +913,7 @@ impl Library {
     /// The file of a song, when it is on this computer and not only in the cloud.
     fn file_here(&self, id: &str) -> Result<PathBuf, LibraryError> {
         let track = self.tracks.get(id).ok_or(LibraryError::NoTrack)?;
-        if track.info.path.is_empty() {
+        if track.info.path.is_empty() && !self.outside.contains_key(id) {
             return Err(LibraryError::NoFile);
         }
         let file = self.file(id).ok_or(LibraryError::NotHere)?;
@@ -1071,6 +1175,12 @@ fn parse(bytes: &[u8]) -> Result<FileData, String> {
 }
 
 /// The file for a path below `Music/`, or nothing when the path would leave that folder.
+/// A song without a file is named by its names, so two computers that add it at once give it the
+/// same id.
+fn song_id(key: &str) -> String {
+    Sha256::digest(format!("song\0{key}").as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut out = root.join("Music");
     let mut any = false;
@@ -1268,5 +1378,103 @@ mod tests {
             assert!(resolve(root, bad).is_none(), "{bad:?}");
         }
         assert!(resolve(root, "a/b.mp3").unwrap().starts_with("lib"));
+    }
+
+    /// A WAV file of a few silent samples, without tags.
+    fn wav(path: &Path) {
+        let data = [128u8; 64];
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&[1, 0, 1, 0]);
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&[1, 0, 8, 0]);
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        b.extend_from_slice(&data);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Songs of a folder kept in place play here from where they are, are songs without a file for
+    /// the other computers, keep their ids from one scan to the next without being read again, stay
+    /// removed when removed, and lose their file here when the folder goes away.
+    #[test]
+    fn a_folder_kept_in_place_plays_from_where_it_is() {
+        use crate::scan::{Kept, Progress, outside};
+        let (shared, la, lb, away) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let (uno, due) = (away.path().join("Ada/Maree/01 Uno.wav"), away.path().join("Ada/Maree/02 Due.wav"));
+        wav(&uno);
+        wav(&due);
+        let dirs = vec![away.path().to_owned(), away.path().join("Ada")];
+        let mut a = open(shared.path(), la.path(), "aaa");
+        a.apply_scan(ScanResult::default());
+        let (found, failed, _) = outside(&dirs, &Kept::default(), &Progress::default());
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(found.len(), 2, "a folder inside another does not list its songs twice");
+        let (added, ids) = a.apply_outside(&found);
+        assert_eq!(added, 2);
+        let id = ids[0].clone().unwrap();
+        let t = a.track(&id).unwrap();
+        assert!(t.info.path.is_empty() && t.presence == Presence::Here, "{t:?}");
+        assert!([&uno, &due].contains(&&a.file(&id).unwrap()));
+        a.save().unwrap();
+        let away_name = away.path().to_string_lossy().replace('\\', "\\\\");
+        for f in std::fs::read_dir(shared.path().join("Library")).unwrap() {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            assert!(!text.contains(&away_name), "the folder's place stays on this computer");
+        }
+        let b = open(shared.path(), lb.path(), "bbb");
+        assert_eq!(b.track(&id).unwrap().presence, Presence::Stream);
+        assert!(b.file(&id).is_none());
+
+        let progress = Progress::default();
+        let (again, _, _) = outside(&dirs, &Kept::new(&found, &ids, Kept::default()), &progress);
+        assert_eq!(progress.read.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing is read again");
+        assert!(again.iter().all(|o| o.id.is_some() && !o.fresh));
+        assert_eq!(a.apply_outside(&again), (0, ids.clone()));
+
+        // Another recording with the same names, minutes longer, is another song.
+        let mut longer = again[0].clone();
+        longer.path = away.path().join("Ada/Maree/Uno live.wav");
+        longer.id = None;
+        longer.info.duration_ms = again[0].info.duration_ms + 300_000;
+        let both = [again[0].clone(), again[1].clone(), longer];
+        let (n, live) = a.apply_outside(&both);
+        assert_eq!(n, 1);
+        assert_ne!(live[2], live[0]);
+
+        a.remove_track(&id).unwrap();
+        // Its tags changed meanwhile: it stays removed all the same.
+        let mut renamed = again.clone();
+        for o in &mut renamed {
+            o.info.title = format!("{} (nuovo)", o.info.title);
+            o.fresh = true;
+        }
+        let (_, kept) = a.apply_outside(&renamed);
+        assert!(a.track(&id).is_none(), "a removed song stays removed");
+        assert!(kept.contains(&Some(id.clone())), "and is remembered as removed");
+
+        let other = ids[1].clone().unwrap();
+        // Unplugged: nothing is found, but what was known of its files is kept for its return.
+        let kept = Kept::new(&found, &ids, Kept::default());
+        std::fs::rename(away.path().join("Ada"), away.path().join("Ada fuori")).unwrap();
+        let (gone, failed, carried) = outside(&[away.path().join("Ada")], &kept, &Progress::default());
+        assert_eq!((gone.len(), failed.len()), (0, 1));
+        let back = Kept::new(&gone, &[], carried);
+        std::fs::rename(away.path().join("Ada fuori"), away.path().join("Ada")).unwrap();
+        let (found_again, _, _) = outside(&dirs, &back, &Progress::default());
+        assert!(found_again.iter().all(|o| o.id.is_some()), "its songs are the same songs when it is back");
+        a.apply_outside(&gone);
+        assert_eq!(a.track(&other).unwrap().presence, Presence::Stream);
+        assert!(a.file(&other).is_none());
     }
 }

@@ -51,6 +51,9 @@ pub struct Settings {
     pub even_volume: bool,
     /// The key of the streaming service songs without a file play from; empty for none chosen.
     pub active_service: String,
+    /// Folders whose songs are in the library without being copied: they play from there, on this
+    /// computer only.
+    pub folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -70,6 +73,7 @@ impl Default for Settings {
             column_browser: false,
             even_volume: false,
             active_service: String::new(),
+            folders: Vec::new(),
         }
     }
 }

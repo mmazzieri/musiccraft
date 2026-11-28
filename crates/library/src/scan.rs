@@ -26,6 +26,52 @@ pub struct ScanResult {
     pub cache: Cache,
     /// Files that could not be read, with the reason.
     pub failed: Vec<(String, String)>,
+    /// Songs in the folders this computer keeps in place, outside `Music/`.
+    pub outside: Vec<Outside>,
+    /// What is kept of those folders that could not be listed.
+    pub carried: Kept,
+}
+
+/// A song file in a folder kept in place, outside `Music/`. It is known to this computer only.
+#[derive(Debug, Clone)]
+pub struct Outside {
+    pub path: PathBuf,
+    /// Its tags; its `path` is not used, since the song has no file in `Music/`.
+    pub info: Info,
+    /// Only in the cloud: its tags were not read, so as not to download it.
+    pub cloud: bool,
+    /// The song it was at the last scan.
+    pub id: Option<String>,
+    /// Its tags were read now, not taken from the last scan.
+    pub fresh: bool,
+    size: u64,
+    time: u64,
+}
+
+/// What the last scan of the folders kept in place found, kept on this computer only.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Kept(HashMap<String, Seen>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Seen {
+    size: u64,
+    time: u64,
+    info: Info,
+    id: String,
+}
+
+impl Kept {
+    /// Remembers what each song file turned out to be: `ids` are in the order of `found`.
+    /// `carried` is what is kept of folders that could not be listed.
+    pub fn new(found: &[Outside], ids: &[Option<String>], carried: Kept) -> Kept {
+        let pairs = found.iter().zip(ids).filter_map(|(o, id)| {
+            let seen = Seen { size: o.size, time: o.time, info: o.info.clone(), id: id.clone()? };
+            Some((o.path.to_string_lossy().into_owned(), seen))
+        });
+        let mut all = carried.0;
+        all.extend(pairs);
+        Kept(all)
+    }
 }
 
 /// Lets another thread watch a scan and stop it.
@@ -84,6 +130,76 @@ pub fn run(music: &Path, known: &HashMap<String, Info>, cache: &Cache, progress:
         }
     }
     Some(out)
+}
+
+/// Looks for songs in the folders this computer keeps in place. Reads the tags only of files that
+/// are new or changed since `kept` was written, and never of files that are only in the cloud. A
+/// folder that cannot be listed (unplugged, unmounted) is said in `failed`, and its songs are not
+/// found, so they become songs without a file until it is back. At most `MOST_FILES` files.
+/// What was known of the files of a folder that cannot be listed now is given back in the third
+/// place, to be kept, so that its songs are the same songs when it is back.
+pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outside>, Vec<(String, String)>, Kept) {
+    let mut listed = ScanResult::default();
+    let mut files = Vec::new();
+    let mut carried = Kept::default();
+    for dir in dirs {
+        if std::fs::read_dir(dir).is_err() {
+            listed.failed.push((dir.display().to_string(), "the folder cannot be read".to_owned()));
+            let away = kept.0.iter().filter(|(p, _)| Path::new(p.as_str()).starts_with(dir));
+            carried.0.extend(away.map(|(p, s)| (p.clone(), s.clone())));
+            continue;
+        }
+        let before = listed.failed.len();
+        walk(dir, "", 0, &mut files, &mut listed, progress);
+        // A folder inside it that could not be listed keeps what was known of its files too.
+        for (rel, _) in listed.failed.iter_mut().skip(before) {
+            let sub = dir.join(rel.as_str());
+            let away = kept.0.iter().filter(|(p, _)| Path::new(p.as_str()).starts_with(&sub));
+            carried.0.extend(away.map(|(p, s)| (p.clone(), s.clone())));
+            *rel = sub.display().to_string();
+        }
+    }
+    let mut failed = listed.failed;
+    if files.len() > crate::import::MOST_FILES {
+        files.truncate(crate::import::MOST_FILES);
+        failed.push((String::new(), format!("only the first {} files are taken", crate::import::MOST_FILES)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for f in files {
+        if progress.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        // Folders that hold one another list a file twice.
+        if !seen.insert(f.path.clone()) {
+            continue;
+        }
+        let before = kept.0.get(f.path.to_string_lossy().as_ref());
+        let same = before.filter(|b| (b.size, b.time) == (f.size, f.time));
+        let (info, fresh) = match same {
+            Some(b) if f.cloud || !b.info.guessed => (b.info.clone(), false),
+            _ if f.cloud => {
+                let mut info = crate::tags::from_path(&f.rel);
+                info.size = f.size;
+                (info, true)
+            }
+            _ => match crate::tags::read(&f.path, &f.rel) {
+                Ok(info) => (info, true),
+                Err(e) => {
+                    // Its song stays its song until it can be read again.
+                    if let Some(b) = before {
+                        carried.0.insert(f.path.to_string_lossy().into_owned(), b.clone());
+                    }
+                    failed.push((f.path.display().to_string(), e));
+                    continue;
+                }
+            },
+        };
+        progress.read.fetch_add(usize::from(fresh), Ordering::Relaxed);
+        let id = before.map(|b| b.id.clone());
+        out.push(Outside { path: f.path, info, cloud: f.cloud, id, fresh, size: f.size, time: f.time });
+    }
+    (out, failed, carried)
 }
 
 fn walk(dir: &Path, rel: &str, depth: usize, files: &mut Vec<Found>, out: &mut ScanResult, progress: &Progress) {

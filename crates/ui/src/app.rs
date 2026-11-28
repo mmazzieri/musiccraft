@@ -432,8 +432,15 @@ impl App {
 
     /// Does what the paths were chosen for. None chosen is a cancel.
     pub(crate) fn chosen(&mut self, want: Want, paths: Vec<PathBuf>) {
-        if matches!(want, Want::Add | Want::AddFolder) {
+        if want == Want::Add {
             self.add(paths);
+            return;
+        }
+        if want == Want::AddFolder {
+            // Copied or left where it is: the person says which.
+            if let Some(path) = paths.into_iter().next() {
+                self.dialog = Some(Dialog::AddFolder { path, copy: false });
+            }
             return;
         }
         let Some(path) = paths.into_iter().next() else { return };
