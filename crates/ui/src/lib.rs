@@ -22,8 +22,10 @@ mod icons;
 mod menus;
 mod services;
 mod sidebar;
+mod software;
 mod table;
 mod theme;
 mod views;
 
 pub use app::{App, Options, View};
+pub use software::check_drawing;

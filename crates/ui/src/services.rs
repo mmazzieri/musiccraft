@@ -40,7 +40,7 @@ impl App {
             PageState::Loading => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(60.0);
-                    ui.spinner();
+                    crate::software::spinner(ui);
                     ui.label(self.lang.t("Asking the service…"));
                 });
                 None
@@ -409,7 +409,7 @@ impl App {
         ui.add_space(6.0);
         if self.engine.sign_in_page.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::software::spinner(ui);
                 ui.label(self.lang.t("Waiting for the sign-in in the browser…"));
             });
             return;
