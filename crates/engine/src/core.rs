@@ -415,7 +415,7 @@ impl Engine {
             }
             Event::Import(r) => {
                 self.import = None;
-                if r.found == 0 && !r.stopped {
+                if r.found == 0 && !r.stopped && r.failed.is_empty() {
                     self.error("Some files could not be added: {}", "no music files were found there");
                     return;
                 }
@@ -1657,7 +1657,9 @@ impl Engine {
         crate::spawn("import", move || {
             use musiccraft_library::import;
             let files = import::collect_counting(&paths, &p.found, &p.stop);
-            let r = import::copy_in(&music, &files, &p.stop, |done| p.read.store(done, Ordering::Relaxed));
+            let mut r = import::copy_in(&music, &files, &p.stop, |done| p.read.store(done, Ordering::Relaxed));
+            // Stop may have ended the listing before any file was found.
+            r.stopped |= p.stop.load(Ordering::Relaxed);
             tx.send(Event::Import(r)).ok();
         })?;
         self.import = Some(progress);
@@ -1746,7 +1748,7 @@ impl Engine {
             for s in t.exported.songs.iter().filter(|_| copy) {
                 let Some(file) = &s.file else { continue };
                 if p.stop.load(Ordering::Relaxed) {
-                    let report = Report { copied: t.copied, ..Report::default() };
+                    let report = Report { copied: t.copied, stopped: true, ..Report::default() };
                     tx.send(Event::Import(report)).ok();
                     return;
                 }

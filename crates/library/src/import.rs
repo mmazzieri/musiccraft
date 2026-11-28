@@ -36,7 +36,14 @@ pub fn collect_counting(paths: &[PathBuf], found: &AtomicUsize, stop: &AtomicBoo
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() && depth < 24 {
             let Ok(entries) = std::fs::read_dir(path) else { return };
-            let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            let mut children = Vec::new();
+            for entry in entries.flatten() {
+                // A huge folder on a slow disk takes long to read: Stop is heard during it.
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                children.push(entry.path());
+            }
             children.sort();
             for c in children {
                 add(&c, depth + 1, out, found, stop);
