@@ -1744,6 +1744,10 @@ impl Engine {
             .filter(|t| !t.info.path.is_empty())
             .map(|t| (t.info.path.to_lowercase(), t.id.clone()))
             .collect();
+        // Songs in folders kept in place are named by their whole path, as an export writes them.
+        let whole = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+        let outside: HashMap<String, String> = lib.outside_files().map(|(id, p)| (whole(p), id.to_owned())).collect();
+        let dir = path.parent().map(Path::to_owned).unwrap_or_default();
         let mut missing = 0usize;
         let mut items = Vec::new();
         for e in &entries {
@@ -1753,9 +1757,11 @@ impl Engine {
                 continue;
             }
             let wanted = e.location.replace('\\', "/").to_lowercase();
+            let at = whole(&dir.join(&e.location));
             // The longest tail of the path that is a path in the library.
             let parts: Vec<&str> = wanted.split('/').collect();
-            let found = (0..parts.len()).find_map(|i| by_path.get(&parts.get(i..)?.join("/")));
+            let found =
+                outside.get(&at).or_else(|| (0..parts.len()).find_map(|i| by_path.get(&parts.get(i..)?.join("/"))));
             match found {
                 Some(id) => items.push(Item::local(id)),
                 None => missing += 1,
@@ -2112,6 +2118,11 @@ mod tests {
         let tags = TagEdit { title: Some("Titolo nuovo".into()), ..TagEdit::default() };
         e.run(Command::Edit { ids: vec![id.clone()], tags }).unwrap();
         assert_eq!(musiccraft_library::tags::read(&file, "x.mp3").unwrap().title, "Titolo nuovo");
+        // A playlist exported with these songs is read back to the same songs.
+        let list = e.run(Command::PlaylistNew { name: "Fuori".into(), items: vec![Item::local(&id)] }).unwrap();
+        let m3u = dir.path().join("Fuori.m3u8");
+        e.run(Command::PlaylistExport { id: list["id"].as_str().unwrap().to_owned(), path: m3u.clone() }).unwrap();
+        assert_eq!(e.run(Command::PlaylistImport { path: m3u }).unwrap()["songs"], 1);
         e.run(Command::FolderRemove { path }).unwrap();
         e.settle(Duration::from_secs(30));
         assert_eq!(songs(&mut e, "").len(), 3, "the songs stay");

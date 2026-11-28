@@ -278,6 +278,11 @@ impl Library {
         self.root.join("Music")
     }
 
+    /// The songs this computer plays from folders kept in place, with their files.
+    pub fn outside_files(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.outside.iter().map(|(id, (p, _))| (id.as_str(), p.as_path()))
+    }
+
     /// Where this computer keeps what the last scan of its folders kept in place found.
     pub fn kept_path(&self) -> PathBuf {
         self.local.join("kept-in-place.json")
@@ -791,12 +796,31 @@ impl Library {
         for o in found {
             let mut info = o.info.clone();
             info.path.clear();
+            // A removed song stays removed, whatever its tags say now.
+            if let Some(id) = &o.id
+                && self.field::<bool>(&format!("track/{id}"), "removed").unwrap_or(false)
+            {
+                ids.push(Some(id.clone()));
+                continue;
+            }
             // The same file stays the same song when its tags change.
-            let before = o.id.as_ref().filter(|id| self.tracks.get(*id).is_some_and(|t| t.info.path.is_empty()));
-            let id = match before.or_else(|| by_key.get(&song_key(&info))) {
+            let before = o.id.as_ref().filter(|id| self.tracks.contains_key(*id));
+            // Another recording of the same names, longer or shorter, is another song.
+            let close = |id: &String| {
+                let ms = self.tracks.get(id).map_or(0, |t| t.info.duration_ms);
+                ms == 0 || info.duration_ms == 0 || ms.abs_diff(info.duration_ms) <= 5_000
+            };
+            let named = by_key.get(&song_key(&info)).filter(|id| close(id));
+            let other = by_key.contains_key(&song_key(&info)) && named.is_none();
+            let id = match before.or(named) {
                 Some(id) => id.clone(),
                 None => {
-                    let id = song_id(&song_key(&info));
+                    let key = if other {
+                        format!("{}\0{}", song_key(&info), info.duration_ms / 1000)
+                    } else {
+                        song_key(&info)
+                    };
+                    let id = song_id(&key);
                     let record = format!("track/{id}");
                     if self.field::<bool>(&record, "removed").unwrap_or(false) {
                         ids.push(None);
@@ -808,7 +832,7 @@ impl Library {
                         self.set(Section::Tracks, &record, "added", Value::from(now));
                         added += 1;
                     }
-                    by_key.insert(song_key(&info), id.clone());
+                    by_key.entry(song_key(&info)).or_insert_with(|| id.clone());
                     id
                 }
             };
@@ -1411,9 +1435,26 @@ mod tests {
         assert!(again.iter().all(|o| o.id.is_some() && !o.fresh));
         assert_eq!(a.apply_outside(&again), (0, ids.clone()));
 
+        // Another recording with the same names, minutes longer, is another song.
+        let mut longer = again[0].clone();
+        longer.path = away.path().join("Ada/Maree/Uno live.wav");
+        longer.id = None;
+        longer.info.duration_ms = again[0].info.duration_ms + 300_000;
+        let both = [again[0].clone(), again[1].clone(), longer];
+        let (n, live) = a.apply_outside(&both);
+        assert_eq!(n, 1);
+        assert_ne!(live[2], live[0]);
+
         a.remove_track(&id).unwrap();
-        a.apply_outside(&again);
+        // Its tags changed meanwhile: it stays removed all the same.
+        let mut renamed = again.clone();
+        for o in &mut renamed {
+            o.info.title = format!("{} (nuovo)", o.info.title);
+            o.fresh = true;
+        }
+        let (_, kept) = a.apply_outside(&renamed);
         assert!(a.track(&id).is_none(), "a removed song stays removed");
+        assert!(kept.contains(&Some(id.clone())), "and is remembered as removed");
 
         let other = ids[1].clone().unwrap();
         let (gone, failed) = outside(&[away.path().join("unplugged")], &Kept::default(), &Progress::default());
