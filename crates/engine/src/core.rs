@@ -1748,7 +1748,8 @@ impl Engine {
             .collect();
         // Songs in folders kept in place are named by their whole path, as an export writes them.
         let whole = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
-        let outside: HashMap<String, String> = lib.outside_files().map(|(id, p)| (whole(p), id.to_owned())).collect();
+        let outside: HashMap<String, String> =
+            lib.outside_files().map(|(id, p)| (whole(&lexical(p)), id.to_owned())).collect();
         let dir = path.parent().map(Path::to_owned).unwrap_or_default();
         let mut missing = 0usize;
         let mut items = Vec::new();

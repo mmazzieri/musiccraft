@@ -149,7 +149,15 @@ pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outsi
             carried.0.extend(away.map(|(p, s)| (p.clone(), s.clone())));
             continue;
         }
+        let before = listed.failed.len();
         walk(dir, "", 0, &mut files, &mut listed, progress);
+        // A folder inside it that could not be listed keeps what was known of its files too.
+        for (rel, _) in listed.failed.iter_mut().skip(before) {
+            let sub = dir.join(rel.as_str());
+            let away = kept.0.iter().filter(|(p, _)| Path::new(p.as_str()).starts_with(&sub));
+            carried.0.extend(away.map(|(p, s)| (p.clone(), s.clone())));
+            *rel = sub.display().to_string();
+        }
     }
     let mut failed = listed.failed;
     if files.len() > crate::import::MOST_FILES {
