@@ -186,6 +186,10 @@ pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outsi
             _ => match crate::tags::read(&f.path, &f.rel) {
                 Ok(info) => (info, true),
                 Err(e) => {
+                    // Its song stays its song until it can be read again.
+                    if let Some(b) = before {
+                        carried.0.insert(f.path.to_string_lossy().into_owned(), b.clone());
+                    }
                     failed.push((f.path.display().to_string(), e));
                     continue;
                 }
