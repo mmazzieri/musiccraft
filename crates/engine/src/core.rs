@@ -415,6 +415,10 @@ impl Engine {
             }
             Event::Import(r) => {
                 self.import = None;
+                if r.found == 0 && !r.stopped && r.failed.is_empty() {
+                    self.error("Some files could not be added: {}", "no music files were found there");
+                    return;
+                }
                 if let Some((path, why)) = r.failed.first() {
                     self.error("Some files could not be added: {}", &format!("{} ({why})", path.display()));
                 }
@@ -1647,20 +1651,21 @@ impl Engine {
             return Err("files are already being added".to_owned());
         }
         let music = self.lib_mut()?.music_dir();
-        let files = musiccraft_library::import::collect(paths);
-        let n = files.len();
-        if n == 0 {
-            return Err("no music files were found there".to_owned());
-        }
         let progress = Arc::new(Progress::default());
-        let (tx, p) = (self.tx.clone(), progress.clone());
+        let (tx, p, paths) = (self.tx.clone(), progress.clone(), paths.to_vec());
+        // Listing a synced or network folder can take long: it is done here, not in the window.
         crate::spawn("import", move || {
-            let r = musiccraft_library::import::copy_in(&music, &files, |done| p.read.store(done, Ordering::Relaxed));
+            use musiccraft_library::import;
+            let files = import::collect_counting(&paths, &p.found, &p.stop);
+            let mut r = import::copy_in(&music, &files, &p.stop, |done| p.read.store(done, Ordering::Relaxed));
+            // Stop may have ended the listing before any file was found.
+            r.stopped |= p.stop.load(Ordering::Relaxed);
             tx.send(Event::Import(r)).ok();
         })?;
         self.import = Some(progress);
-        self.import_total = n;
-        Ok(json!({ "files": n }))
+        // The total is what the listing has found so far.
+        self.import_total = 0;
+        Ok(json!({ "started": true }))
     }
 
     /// Reads a playlist file; its entries are matched with the library by path, then by title.
@@ -1743,7 +1748,7 @@ impl Engine {
             for s in t.exported.songs.iter().filter(|_| copy) {
                 let Some(file) = &s.file else { continue };
                 if p.stop.load(Ordering::Relaxed) {
-                    let report = Report { copied: t.copied, ..Report::default() };
+                    let report = Report { copied: t.copied, stopped: true, ..Report::default() };
                     tx.send(Event::Import(report)).ok();
                     return;
                 }
