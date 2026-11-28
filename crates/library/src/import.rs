@@ -3,6 +3,10 @@
 use crate::model::Info;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// The most files one addition lists, so that a huge or looping tree cannot fill the memory.
+pub const MOST_FILES: usize = 500_000;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -10,34 +14,54 @@ pub struct Report {
     /// Already in the library, byte for byte.
     pub duplicates: usize,
     pub failed: Vec<(PathBuf, String)>,
+    /// Playable files found in what was given.
+    pub found: usize,
+    /// Stopped before the end.
+    pub stopped: bool,
 }
 
 /// Every playable file in `paths`; folders are searched.
 pub fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
-    fn add(path: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    collect_counting(paths, &AtomicUsize::new(0), &AtomicBool::new(false))
+}
+
+/// Every playable file in `paths`, telling `found` how many so far and ending early when `stop`
+/// is set; at most `MOST_FILES`. A slow folder (a network or synced one) can take long to list,
+/// so this runs away from the window.
+pub fn collect_counting(paths: &[PathBuf], found: &AtomicUsize, stop: &AtomicBool) -> Vec<PathBuf> {
+    fn add(path: &Path, depth: usize, out: &mut Vec<PathBuf>, found: &AtomicUsize, stop: &AtomicBool) {
+        if out.len() >= MOST_FILES || stop.load(Ordering::Relaxed) {
+            return;
+        }
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if meta.is_dir() && depth < 24 {
             let Ok(entries) = std::fs::read_dir(path) else { return };
             let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
             children.sort();
             for c in children {
-                add(&c, depth + 1, out);
+                add(&c, depth + 1, out, found, stop);
             }
         } else if meta.is_file() && path.file_name().and_then(|n| n.to_str()).is_some_and(crate::is_audio) {
             out.push(path.to_owned());
+            found.store(out.len(), Ordering::Relaxed);
         }
     }
     let mut out = Vec::new();
     for p in paths {
-        add(p, 0, &mut out);
+        add(p, 0, &mut out, found, stop);
     }
     out
 }
 
-/// Copies `files` into the music folder. `progress` is told after each file.
-pub fn copy_in(music: &Path, files: &[PathBuf], mut progress: impl FnMut(usize)) -> Report {
-    let mut report = Report::default();
+/// Copies `files` into the music folder. `progress` is told after each file; `stop` ends it
+/// between two files.
+pub fn copy_in(music: &Path, files: &[PathBuf], stop: &AtomicBool, mut progress: impl FnMut(usize)) -> Report {
+    let mut report = Report { found: files.len(), ..Report::default() };
     for (i, file) in files.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            report.stopped = true;
+            break;
+        }
         if file.starts_with(music) {
             report.duplicates += 1;
         } else {
@@ -152,7 +176,29 @@ pub fn safe(name: &str, otherwise: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::safe;
+    use super::{collect_counting, copy_in, safe};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Listing tells how many files it has found so far, and Stop ends both the listing and the
+    /// copying.
+    #[test]
+    fn adding_counts_as_it_lists_and_stops_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..5 {
+            std::fs::write(dir.path().join(format!("{n}.mp3")), b"not really").unwrap();
+        }
+        std::fs::write(dir.path().join("cover.jpg"), b"").unwrap();
+        let (found, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let files = collect_counting(&[dir.path().to_owned()], &found, &stop);
+        assert_eq!(found.load(Ordering::Relaxed), files.len());
+        assert!(files.len() > 1);
+        stop.store(true, Ordering::Relaxed);
+        assert!(collect_counting(&[dir.path().to_owned()], &AtomicUsize::new(0), &stop).is_empty());
+        let music = tempfile::tempdir().unwrap();
+        let r = copy_in(music.path(), &files, &stop, |_| {});
+        assert!(r.stopped);
+        assert_eq!(r.copied + r.duplicates + r.failed.len(), 0);
+    }
 
     /// Names from tags become names Windows and the sync services accept.
     #[test]
