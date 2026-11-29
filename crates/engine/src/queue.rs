@@ -126,22 +126,22 @@ impl Queue {
                     self.swap(from, j);
                 }
             }
-            ShuffleMode::Albums => self.arrange_albums(from, lead, last.map(|(_, p)| p)),
+            ShuffleMode::Albums => self.arrange_albums(from, lead, last),
         }
     }
 
-    fn arrange_albums(&mut self, from: usize, lead: Option<Place>, last: Option<Place>) {
+    fn arrange_albums(&mut self, from: usize, lead: Option<Place>, last: Option<(Item, Place)>) {
         let items = self.items.split_off(from);
         let places = self.places.split_off(from);
         let mut entries: Vec<(usize, Item, Place)> =
             items.into_iter().zip(places).enumerate().map(|(i, (item, place))| (i, item, place)).collect();
         let by_order = |a: &(usize, Item, Place), b: &(usize, Item, Place)| (a.2.order(), a.0).cmp(&(b.2.order(), b.0));
-        // The rest of the album being played comes first, in its order; its songs before the one
-        // playing come last.
+        // The rest of the album being played comes first, in its order (songs whose place is not
+        // known go with it); its songs before the one playing come last.
         let (mut head, mut tail) = (Vec::new(), Vec::new());
         if let Some(lead) = lead.filter(|l| !l.album.is_empty()) {
             let (same, others): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.2.album == lead.album);
-            (head, tail) = same.into_iter().partition(|e| e.2.order() > lead.order());
+            (tail, head) = same.into_iter().partition(|e| e.2.order() < lead.order());
             head.sort_by(by_order);
             tail.sort_by(by_order);
             entries = others;
@@ -163,7 +163,10 @@ impl Queue {
             groups.swap(i, j);
         }
         let repeats = |g: &Vec<(usize, Item, Place)>| {
-            last.as_ref().is_some_and(|l| !l.album.is_empty() && g.first().is_some_and(|f| f.2.album == l.album))
+            // A named album by its name; a song without one by itself.
+            last.as_ref().is_some_and(|(item, place)| {
+                g.first().is_some_and(|f| if place.album.is_empty() { f.1 == *item } else { f.2.album == place.album })
+            })
         };
         if head.is_empty() && groups.len() > 1 && groups.first().is_some_and(repeats) {
             let j = 1 + self.below(groups.len() - 1);
@@ -462,5 +465,24 @@ mod tests {
         q.set_mode(ShuffleMode::Off);
         assert_eq!(q.current().unwrap().id, "4");
         assert_eq!(ids(&q)[..3], ["0", "1", "2"]);
+    }
+
+    /// Songs without track numbers stay with the album being played, and two songs without an
+    /// album do not play one after the other across a new round.
+    #[test]
+    fn unknown_places_neither_split_an_album_nor_repeat() {
+        let place = |album: &str| Place { album: album.into(), ..Place::default() };
+        for _ in 0..50 {
+            let mut q = Queue::new(ShuffleMode::Albums, Repeat::All);
+            q.set(items(3), vec![place("a"), place("b"), place("a")], 0);
+            assert_eq!(ids(&q), ["0", "2", "1"]);
+            let mut q = Queue::new(ShuffleMode::Albums, Repeat::All);
+            q.set(items(2), vec![], 0);
+            for _ in 0..10 {
+                let last = play_round(&mut q).last().cloned();
+                assert!(q.go(0));
+                assert_ne!(q.current().map(|i| i.id.clone()), last);
+            }
+        }
     }
 }
