@@ -358,7 +358,13 @@ impl Engine {
         if name == self.settings.output {
             return Ok(());
         }
-        let s = self.player.state();
+        // The next song may have just taken over from the one the engine knows: catch up first.
+        self.follow_playback();
+        let mut s = self.player.state();
+        if self.preloaded.as_ref().is_some_and(|(n, _, _)| *n == s.current) {
+            self.follow_playback();
+            s = self.player.state();
+        }
         // What is playing goes on at the new output: its input is made ready first, so that a song
         // that can no longer be opened goes on where it is, and the output stays as it was.
         let mut reload = None;
