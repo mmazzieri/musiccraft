@@ -99,6 +99,13 @@ impl LibraryTools {
         let command: Command = serde_json::from_value(Value::Object(args)).map_err(|e| e.to_string())?;
         self.engine.notices.clear();
         let mut answer = self.engine.run(command)?;
+        if name == "info"
+            && let Some(o) = answer.as_object_mut()
+        {
+            // The player's output is not known to this server either.
+            o.remove("output");
+            o.remove("output_standing_in");
+        }
         if name == "outputs" {
             // This server keeps its own settings: what the player chose is not known here.
             answer = json!({ "outputs": answer["outputs"].as_array().map(|list| {
@@ -334,6 +341,8 @@ mod tests {
     fn outputs_are_listed_without_a_choice_this_server_cannot_know() {
         let p = Place::new();
         let mut t = p.open().unwrap();
+        let info = ok(&mut t, "info", json!({}));
+        assert!(info.get("output").is_none() && info.get("output_standing_in").is_none());
         let answer = ok(&mut t, "outputs", json!({}));
         assert!(answer.get("chosen").is_none());
         for o in answer["outputs"].as_array().unwrap() {
