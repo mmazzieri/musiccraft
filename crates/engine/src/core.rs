@@ -334,9 +334,12 @@ impl Engine {
     /// The first error said, in English, with every file an addition left out when it is about
     /// them: for the command line and agents, which have no list to open.
     pub fn failure(&self) -> Option<String> {
-        let n = self.notices.iter().find(|n| n.error)?;
-        let mut text = n.english();
-        if [NOT_ADDED, NOT_COPIED].contains(&n.text.as_str()) {
+        let errors: Vec<&Notice> = self.notices.iter().filter(|n| n.error).collect();
+        let mut text = errors.iter().map(|n| n.english()).collect::<Vec<_>>().join("\n");
+        if text.is_empty() {
+            return None;
+        }
+        if errors.iter().any(|n| [NOT_ADDED, NOT_COPIED].contains(&n.text.as_str())) {
             for (path, why) in &self.not_added {
                 text.push_str(&format!("\n{}: {why}", path.display()));
             }
@@ -1273,6 +1276,13 @@ impl Engine {
         }
         match s.status {
             Status::Ended => {
+                // A file cut short plays what it holds and stops long before its end: say why.
+                let damaged = self.lib.as_ref().and_then(|l| l.track(&p.play.id)).is_some_and(|t| t.info.cut_short());
+                if p.play.source == Source::Local && damaged {
+                    let subject = p.meta.title.clone();
+                    let text = "The song ended early: {}".to_owned();
+                    self.say(Notice { text, detail: DAMAGED.to_owned(), error: true, subject });
+                }
                 self.count_play();
                 self.passed = 0;
                 self.advance(true);
@@ -1924,10 +1934,12 @@ impl Engine {
                 }
                 p.read.fetch_add(1, Ordering::Relaxed);
             }
-            for (number, file, first) in again {
+            for (number, file, _) in again {
+                // Stopped: nothing of the exported library is taken in, as when stopped before.
                 if p.stop.load(Ordering::Relaxed) {
-                    t.failed.push((file, first));
-                    continue;
+                    let report = Report { copied: t.copied, stopped: true, ..Report::default() };
+                    tx.send(Event::Import(report)).ok();
+                    return;
                 }
                 match musiccraft_library::import::place(&music, &file) {
                     Ok(placed) => took(&mut t.copied, &mut t.places, &music, number, placed),
@@ -2220,6 +2232,11 @@ mod tests {
         assert!(e.not_added[0].0.ends_with("rotto.mp3"));
         assert_eq!(e.run(Command::Info).unwrap()["not_added"].as_array().unwrap().len(), 1);
         assert!(e.failure().unwrap().contains("rotto.mp3"), "the command line is given every file");
+        // An earlier error does not hide them.
+        e.error("Spotify: {}", "earlier");
+        e.notices.rotate_right(1);
+        let all = e.failure().unwrap();
+        assert!(all.contains("earlier") && all.contains("rotto.mp3"), "{all}");
         let cut = songs(&mut e, "corto");
         let id = cut[0]["id"].as_str().unwrap().to_owned();
         assert!(e.library().unwrap().track(&id).unwrap().info.cut_short());

@@ -384,3 +384,4 @@ Files: {}	File: {}
 A file that is only in the cloud may not have downloaded in time: adding it again usually works.	Un file che è solo nel cloud potrebbe non essersi scaricato in tempo: di solito aggiungerlo di nuovo funziona.
 Copy the List	Copia l'elenco
 the file cannot be decoded	il file non si può decodificare
+The song ended early: {}	Il brano si è interrotto prima della fine: {}
