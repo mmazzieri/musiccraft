@@ -160,3 +160,26 @@ fn a_folder_is_added_without_copying_and_taken_away_in_settings() {
     h.run_steps(3);
     assert!(h.state().engine.settings.folders.is_empty());
 }
+
+/// Keep on Top is a choice of the View menu and a check box of the compact player, and both change
+/// the one setting.
+#[test]
+fn keep_on_top_is_in_the_menu_and_the_compact_player() {
+    let _one = alone();
+    let mut h = window("albums");
+    assert!(!h.state().engine.settings.keep_on_top);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Keep on Top").click();
+    h.run_steps(3);
+    assert!(h.state().engine.settings.keep_on_top);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    h.get_by_label("Compact Player").click();
+    h.run_steps(4);
+    let on_top = h.get_by_role_and_label(Role::CheckBox, "On Top");
+    assert!(on_top.accesskit_node().toggled().is_some_and(|t| t == egui::accesskit::Toggled::True));
+    on_top.click();
+    h.run_steps(3);
+    assert!(!h.state().engine.settings.keep_on_top);
+}

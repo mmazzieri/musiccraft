@@ -52,6 +52,9 @@ pub struct Settings {
     pub spotify_device: String,
     pub soloist_path: String,
     pub column_browser: bool,
+    /// The window stays above other programs' windows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_on_top: bool,
     /// Songs are played louder or softer, as their tags say, so that they sound equally loud.
     pub even_volume: bool,
     /// The key of the streaming service songs without a file play from; empty for none chosen.
@@ -97,6 +100,7 @@ impl Default for Settings {
             spotify_device: String::new(),
             soloist_path: String::new(),
             column_browser: false,
+            keep_on_top: false,
             even_volume: false,
             active_service: String::new(),
             folders: Vec::new(),

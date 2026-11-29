@@ -19,7 +19,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
         let compact = self.compact;
         let left = if compact { 130.0 } else { (width * 0.22).clamp(210.0, 300.0) };
-        let right = if compact { 40.0 } else { (width * 0.22).clamp(190.0, 290.0) };
+        let right = if compact { 150.0 } else { (width * 0.22).clamp(190.0, 290.0) };
         let display = Rect::from_min_max(
             pos2(rect.left() + left + 8.0, rect.top() + 2.0),
             pos2(rect.right() - right - 8.0, rect.bottom() - 2.0),
@@ -34,6 +34,11 @@ impl App {
                 let t = tokens(ui);
                 if icons::button(ui, Icon::Grow, 26.0, self.lang.t("Full window"), t.text).clicked() {
                     self.act(Action::Compact(false));
+                }
+                // Said in words: a symbol alone did not tell what it does.
+                let mut top = self.engine.settings.keep_on_top;
+                if ui.checkbox(&mut top, self.lang.t("On Top")).on_hover_text(self.lang.t("Keep on Top")).clicked() {
+                    self.act(Action::KeepOnTop(top));
                 }
             } else {
                 self.search_field(ui);
@@ -164,7 +169,9 @@ impl App {
         let right = Rect::from_min_max(pos2(rect.right() - w, rect.top()), rect.max);
         cell_text(ui, left, &time(shown), t.weak, true, 12.0);
         cell_text(ui, right, &format!("-{}", time(duration.saturating_sub(shown))), t.weak, false, 12.0);
-        let bar = Rect::from_min_max(pos2(left.right() + 2.0, rect.top()), pos2(right.left() - 2.0, rect.bottom()));
+        // Never reversed, however narrow the window.
+        let end = (right.left() - 2.0).max(left.right() + 2.0);
+        let bar = Rect::from_min_max(pos2(left.right() + 2.0, rect.top()), pos2(end, rect.bottom()));
         let r = ui.interact(bar, ui.scope_id().with("seek"), Sense::click_and_drag());
         let label = self.lang.t("Position in the song");
         let spoken = self.lang.f2("{} of {}", time(shown), time(duration));
