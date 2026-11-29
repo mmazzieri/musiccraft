@@ -7,7 +7,7 @@ use crate::icons::{self, Icon};
 use crate::table::cell_text;
 use crate::theme::{ROW, TILE, place, tokens};
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use musiccraft_engine::Command;
+use musiccraft_engine::{Command, ShuffleMode};
 use musiccraft_library::query::Album;
 use musiccraft_library::{Item, Meta};
 
@@ -142,8 +142,9 @@ impl App {
 
     pub(crate) fn play_album(&mut self, a: &Album, shuffled: bool) {
         let items: Vec<Item> = a.tracks.iter().map(|id| Item::local(id)).collect();
+        // An album shuffled by albums would play in its order.
         if shuffled {
-            self.cmd(Command::Shuffle { on: true });
+            self.cmd(Command::ShuffleBy { mode: ShuffleMode::Songs });
         }
         self.cmd(Command::Play { items, start: 0 });
     }

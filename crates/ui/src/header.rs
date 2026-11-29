@@ -8,8 +8,8 @@ use crate::icons::{self, Icon};
 use crate::table::cell_text;
 use crate::theme::{chosen, place, tokens};
 use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use musiccraft_engine::core::next_repeat;
-use musiccraft_engine::{Command, NowStatus, Repeat};
+use musiccraft_engine::core::{next_repeat, next_shuffle};
+use musiccraft_engine::{Command, NowStatus, Repeat, ShuffleMode};
 
 const HEIGHT: f32 = 62.0;
 
@@ -96,11 +96,16 @@ impl App {
             pos2(rect.right() - side_width - 6.0, rect.bottom() - 2.0),
         );
         // Shuffle and repeat, on both sides of the names.
-        let shuffle = self.engine.queue.shuffle();
+        let mode = self.engine.queue.mode();
         let at = Rect::from_center_size(pos2(art.right() + 4.0 + side_width / 2.0, rect.center().y), Vec2::splat(30.0));
         place(ui, UiBuilder::new().max_rect(at), |ui| {
-            if icons::toggle(ui, Icon::Shuffle, 26.0, self.lang.t("Shuffle"), shuffle, t.accent, t.weak).clicked() {
-                self.cmd(Command::Shuffle { on: !shuffle });
+            let name = match mode {
+                ShuffleMode::Off => self.lang.t("Shuffle: off"),
+                ShuffleMode::Songs => self.lang.t("Shuffle: songs"),
+                ShuffleMode::Albums => self.lang.t("Shuffle: albums"),
+            };
+            if icons::toggle(ui, Icon::Shuffle, 26.0, name, mode != ShuffleMode::Off, t.accent, t.weak).clicked() {
+                self.cmd(Command::ShuffleBy { mode: next_shuffle(mode) });
             }
         });
         let repeat = self.engine.queue.repeat;

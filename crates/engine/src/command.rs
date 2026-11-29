@@ -1,6 +1,6 @@
 //! Everything MusicCraft can do, as data.
 
-use crate::queue::Repeat;
+use crate::queue::{Repeat, ShuffleMode};
 use musiccraft_library::Item;
 use musiccraft_library::query::Sort;
 use musiccraft_library::smart::Rules;
@@ -41,8 +41,12 @@ pub enum Command {
     Volume {
         percent: u8,
     },
+    /// On keeps the way of shuffling chosen last (by songs if none was); off plays in order.
     Shuffle {
         on: bool,
+    },
+    ShuffleBy {
+        mode: ShuffleMode,
     },
     /// Plays songs louder or softer, from the loudness their tags give, so that they sound equally
     /// loud; at once, for the song playing too.

@@ -390,3 +390,9 @@ System Default	Predefinita di sistema
 {} (not connected)	{} (non collegata)
 Not connected, so the default output plays: {}	Non collegata, suona l'uscita predefinita: {}
 the output's name is too long	il nome dell'uscita è troppo lungo
+In Order	In ordine
+Shuffle Songs	Brani in ordine casuale
+Shuffle Albums	Album in ordine casuale
+Shuffle: off	Ordine casuale: no
+Shuffle: songs	Ordine casuale: brani
+Shuffle: albums	Ordine casuale: album

@@ -83,7 +83,7 @@ fn a_dialog_takes_the_focus_and_closes_with_escape() {
 fn the_header_is_named() {
     let _one = alone();
     let h = window("albums");
-    for name in ["Previous", "Play", "Next", "Shuffle", "Repeat: off", "Play queue"] {
+    for name in ["Previous", "Play", "Next", "Shuffle: off", "Repeat: off", "Play queue"] {
         assert!(h.query_all_by_role_and_label(Role::Button, name).next().is_some(), "{name}");
     }
     assert!(h.query_all_by_role(Role::SearchInput).next().is_some());
