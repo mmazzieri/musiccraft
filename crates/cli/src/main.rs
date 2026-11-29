@@ -124,7 +124,7 @@ fn run() -> Result<Value, String> {
             let answer = engine.run(command)?;
             // Playing files keeps the program running until they end, as `open` does.
             if playing {
-                play(&mut engine)?;
+                follow(&mut engine, &mut std::io::stderr())?;
             }
             Ok(answer)
         }
@@ -161,6 +161,12 @@ fn run() -> Result<Value, String> {
 
 /// Follows the queue to its end, naming each song.
 fn play(engine: &mut Engine) -> Result<Value, String> {
+    follow(engine, &mut std::io::stdout())
+}
+
+/// Follows the queue to its end, naming each song on `out`; `run` names them on standard error,
+/// so that its answer alone is on standard output.
+fn follow(engine: &mut Engine, out: &mut dyn std::io::Write) -> Result<Value, String> {
     let mut last = None;
     loop {
         engine.tick();
@@ -169,13 +175,13 @@ fn play(engine: &mut Engine) -> Result<Value, String> {
             return Ok(Value::Null);
         }
         for page in std::mem::take(&mut engine.to_open) {
-            println!("{page}");
+            writeln!(out, "{page}").ok();
         }
         if now.status == NowStatus::Elsewhere {
             return Ok(Value::Null);
         }
         if now.item != last {
-            println!("{} — {}", now.meta.title, now.meta.artist);
+            writeln!(out, "{} — {}", now.meta.title, now.meta.artist).ok();
             last = now.item;
         }
         std::thread::sleep(Duration::from_millis(100));

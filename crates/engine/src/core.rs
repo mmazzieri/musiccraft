@@ -1997,7 +1997,13 @@ impl Engine {
                 }
             }
         }
-        for path in paths.into_iter().take(crate::handoff::MAX_FILES) {
+        for (n, path) in paths.into_iter().enumerate() {
+            if n >= crate::handoff::MAX_FILES {
+                left_out.push(
+                    json!({ "path": path.to_string_lossy(), "why": "more than 10000 files were opened at once" }),
+                );
+                continue;
+            }
             if let Err(why) = playable(&path) {
                 left_out.push(json!({ "path": path.to_string_lossy(), "why": why }));
                 continue;
@@ -2032,11 +2038,15 @@ impl Engine {
         }
         let playing = items.len();
         if !left_out.is_empty() {
-            let names: Vec<String> = left_out
+            let mut names: Vec<String> = left_out
                 .iter()
+                .take(20)
                 .filter_map(|l| l["path"].as_str())
                 .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                 .collect();
+            if left_out.len() > names.len() {
+                names.push("…".to_owned());
+            }
             self.error("These files cannot be played: {}", &names.join(", "));
         }
         if items.is_empty() {
