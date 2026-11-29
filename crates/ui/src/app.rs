@@ -4,10 +4,11 @@ use crate::chooser::{self, Want};
 use crate::dialogs::{self, Dialog};
 use crate::fonts::Fonts;
 use crate::i18n::Lang;
+use crate::software;
 use crate::table::{Row, State as TableState};
 use crate::theme::{self, tokens};
 use egui::{Key, Modifiers, TextureHandle};
-use musiccraft_engine::{Command, Engine, NowStatus, Theme};
+use musiccraft_engine::{Command, Engine, Now, NowStatus, Theme};
 use musiccraft_library::smart::BuiltIn;
 use musiccraft_library::{Item, Meta, Track, default_folder};
 use musiccraft_services::Entry;
@@ -146,6 +147,7 @@ fn demo_dir() -> PathBuf {
 impl App {
     pub fn new(ctx: &egui::Context, options: Options) -> App {
         theme::install(ctx);
+        software::calm(ctx, software::is_software());
         let real = musiccraft_engine::settings::data_dir();
         let mut engine = match (&real, options.demo) {
             (Some(dir), false) => Engine::new(dir),
@@ -617,13 +619,38 @@ impl eframe::App for App {
             ctx.open_url(egui::OpenUrl::new_tab(page));
         }
         self.screenshot(&ctx);
-        let playing = matches!(now.status, NowStatus::Playing | NowStatus::Loading);
-        let wait = if playing || self.engine.is_busy() { 200 } else { 1000 };
-        ctx.request_repaint_after(Duration::from_millis(wait));
+        let wait = frame_wait(&now, self.engine.is_busy(), software::is_software());
+        software::repaint_after(&ctx, wait);
     }
 
     fn on_exit(&mut self) {
         self.engine.save_now();
+    }
+}
+
+/// How long the window waits before drawing itself again when nothing happens. Each frame
+/// also ticks the engine, which follows the player: it notices a song that ended without a next
+/// one handed over early, a Spotify song that ended, and a song that started.
+///
+/// With a graphics card: 200 ms while playing, loading or working in the background, else 1 s.
+///
+/// In software, playing waits until the position's next whole second, since it is shown as a
+/// count of seconds (`m:ss`) and the bar under it moves a pixel or two a second on a song of a
+/// few minutes; and never past the end of the song, so the next one starts as soon as before.
+/// Loading and background work keep 200 ms, for the start of the song and the counters of files
+/// and pages. [`software::repaint_after`] then makes every wait at least 250 ms.
+fn frame_wait(now: &Now, busy: bool, software: bool) -> Duration {
+    let short = Duration::from_millis(200);
+    match now.status {
+        _ if busy => short,
+        NowStatus::Loading => short,
+        NowStatus::Playing if !software => short,
+        NowStatus::Playing => {
+            let to_second = 1000 - now.position_ms % 1000;
+            let to_end = now.duration_ms.checked_sub(now.position_ms).filter(|&ms| ms > 0).unwrap_or(u64::MAX);
+            Duration::from_millis(to_second.min(to_end))
+        }
+        _ => Duration::from_secs(1),
     }
 }
 
@@ -664,4 +691,43 @@ fn open_folder(dir: &Path) {
     };
     // Nothing to do where there is no file manager.
     std::process::Command::new(program).arg(dir).spawn().ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_wait;
+    use crate::software::capped;
+    use musiccraft_engine::{Now, NowStatus};
+
+    fn now(status: NowStatus, position_ms: u64, duration_ms: u64) -> Now {
+        Now { status, position_ms, duration_ms, ..Now::default() }
+    }
+
+    fn wait(now: &Now, busy: bool, software: bool) -> std::time::Duration {
+        capped(frame_wait(now, busy, software), software)
+    }
+
+    #[test]
+    fn playing_in_software_draws_less_often_and_the_same_with_a_graphics_card() {
+        let mid = now(NowStatus::Playing, 60_000, 180_000);
+        assert!(wait(&mid, false, true) > wait(&mid, false, false));
+        // The end of the song is not waited past, so the next one starts on time.
+        let ending = now(NowStatus::Playing, 180_000, 180_500);
+        assert!(wait(&ending, false, true) < wait(&mid, false, true));
+        // Loading and background work keep the shorter wait.
+        let loading = now(NowStatus::Loading, 0, 180_000);
+        assert!(wait(&loading, false, true) < wait(&mid, false, true));
+        assert!(wait(&mid, true, true) < wait(&mid, false, true));
+        let stopped = Now::default();
+        assert!(wait(&stopped, true, true) < wait(&stopped, false, true));
+        // With a graphics card playing keeps the wait it had.
+        assert!(wait(&mid, false, false) < wait(&stopped, false, false));
+        assert_eq!(wait(&ending, false, false), wait(&mid, false, false));
+        assert_eq!(wait(&loading, false, false), wait(&mid, false, false));
+        for n in [&mid, &ending, &loading, &stopped] {
+            for busy in [false, true] {
+                assert!(wait(n, busy, true) >= wait(n, busy, false));
+            }
+        }
+    }
 }

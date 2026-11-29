@@ -79,6 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             b.with_activate_ignoring_other_apps(false);
         }));
     }
-    eframe::run_native("MusicCraft", native, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options)))))?;
+    eframe::run_native(
+        "MusicCraft",
+        native,
+        Box::new(move |cc| {
+            musiccraft_ui::check_drawing(cc);
+            Ok(Box::new(App::new(&cc.egui_ctx, options)))
+        }),
+    )?;
     Ok(())
 }

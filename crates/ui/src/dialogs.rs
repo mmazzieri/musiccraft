@@ -608,7 +608,7 @@ fn link(
     let mut keep = true;
     match app.engine.page(&what) {
         PageState::Loading => {
-            ui.spinner();
+            crate::software::spinner(ui);
         }
         PageState::Failed(e) => {
             ui.label(egui::RichText::new(app.lang.t(&e)).color(tokens(ui).error));

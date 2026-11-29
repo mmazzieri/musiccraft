@@ -311,7 +311,7 @@ impl App {
                 String::new()
             };
             if !progress.is_empty() {
-                ui.spinner();
+                crate::software::spinner(ui);
                 ui.label(progress);
                 if self.engine.import_progress().is_some() && ui.button(self.lang.t("Stop")).clicked() {
                     self.cmd(Command::ImportStop);
