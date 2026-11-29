@@ -2242,7 +2242,8 @@ mod tests {
     }
 
     /// A file left out from a folder whose name is not valid text is still listed, not a panic.
-    #[cfg(unix)]
+    /// Only Linux lets such a folder be made; macOS refuses the name.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_path_that_is_not_text_is_listed() {
         use std::os::unix::ffi::OsStrExt;
