@@ -36,6 +36,7 @@ pub enum Icon {
     Down,
     Fold,
     Grow,
+    Pin,
 }
 
 /// Draws an icon centred in `rect`.
@@ -214,6 +215,12 @@ pub fn draw(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Up => path(vec![at(-0.5, 0.25), at(0.0, -0.3), at(0.5, 0.25)]),
         Icon::Down => path(vec![at(-0.5, -0.25), at(0.0, 0.3), at(0.5, -0.25)]),
+        Icon::Pin => {
+            // A drawing pin seen from the side: its head, its rim and its point.
+            fill(&[(-0.35, -0.9), (0.35, -0.9), (0.25, -0.25), (-0.25, -0.25)]);
+            seg((-0.65, -0.2), (0.65, -0.2));
+            seg((0.0, -0.2), (0.0, 0.9));
+        }
         Icon::Fold | Icon::Grow => {
             p.rect_stroke(Rect::from_two_pos(at(-0.8, -0.6), at(0.8, 0.6)), s * 0.08, line, egui::StrokeKind::Middle);
             if icon == Icon::Fold {

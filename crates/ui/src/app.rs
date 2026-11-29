@@ -97,6 +97,7 @@ pub enum Action {
     SignIn(String),
     FocusSearch,
     Compact(bool),
+    KeepOnTop(bool),
     Dismiss,
     Quit,
 }
@@ -123,6 +124,8 @@ pub struct App {
     /// The lyrics last read: the song, the library's revision then, and what was read.
     pub(crate) lyrics: Option<(String, u64, Result<String, String>)>,
     pub compact: bool,
+    /// Whether the window was last asked to stay above others.
+    on_top: bool,
     pub actions: Vec<Action>,
     /// Where the seek slider is held.
     pub seeking: Option<u64>,
@@ -225,6 +228,7 @@ impl App {
             show_lyrics: lyrics,
             lyrics: None,
             compact: false,
+            on_top: false,
             actions: Vec::new(),
             seeking: None,
             focus_search: false,
@@ -379,6 +383,7 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }
+                Action::KeepOnTop(on) => self.engine.change_settings(|s| s.keep_on_top = on),
                 Action::Dismiss => {
                     self.engine.notices.pop();
                 }
@@ -546,6 +551,17 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.content)).show(ui, |ui| self.content(ui));
     }
 
+    /// Puts the window above others, or back among them, when the setting says another level
+    /// than the window has; at the start too. A picture's window is left as it is.
+    fn keep_on_top(&mut self, ctx: &egui::Context) {
+        let want = self.engine.settings.keep_on_top;
+        if want != self.on_top && self.options.screenshot.is_none() {
+            let level = if want { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            self.on_top = want;
+        }
+    }
+
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.options.screenshot.clone() else { return };
         self.frames += 1;
@@ -615,6 +631,7 @@ impl eframe::App for App {
         };
         self.announce(ui, &spoken);
         self.apply(&ctx);
+        self.keep_on_top(&ctx);
         for page in std::mem::take(&mut self.engine.to_open) {
             ctx.open_url(egui::OpenUrl::new_tab(page));
         }

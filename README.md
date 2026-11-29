@@ -43,7 +43,7 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
 - **Shared folder**: each computer writes only its own catalogue files
   ([format](docs/library-format.md)). Songs that are still only in the cloud are listed without downloading
   them, and downloaded when played.
-- **Playing**: play queue, shuffle by songs or by albums (every song, or every album, once before any comes again), repeat, the next song prepared ahead, a compact player, and even volume
+- **Playing**: play queue, shuffle by songs or by albums (every song, or every album, once before any comes again), repeat, the next song prepared ahead, a compact player that can stay above other windows (View › Keep on Top), and even volume
   between songs from their ReplayGain or iTunes volume tags (Controls › Even Volume, at once); the sound
   output chosen in Controls › Output, kept for each computer, with the system's default standing in while
   the chosen one is not connected.

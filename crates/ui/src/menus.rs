@@ -84,6 +84,10 @@ impl App {
                     self.engine.change_settings(|s| s.column_browser = browser);
                 }
                 self.pick(ui, self.lang.t("Compact Player"), None, Action::Compact(true));
+                let mut top = self.engine.settings.keep_on_top;
+                if ui.checkbox(&mut top, self.lang.t("Keep on Top")).clicked() {
+                    self.act(Action::KeepOnTop(top));
+                }
                 ui.separator();
                 self.pick(
                     ui,

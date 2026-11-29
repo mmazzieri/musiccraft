@@ -19,7 +19,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
         let compact = self.compact;
         let left = if compact { 130.0 } else { (width * 0.22).clamp(210.0, 300.0) };
-        let right = if compact { 40.0 } else { (width * 0.22).clamp(190.0, 290.0) };
+        let right = if compact { 72.0 } else { (width * 0.22).clamp(190.0, 290.0) };
         let display = Rect::from_min_max(
             pos2(rect.left() + left + 8.0, rect.top() + 2.0),
             pos2(rect.right() - right - 8.0, rect.bottom() - 2.0),
@@ -34,6 +34,10 @@ impl App {
                 let t = tokens(ui);
                 if icons::button(ui, Icon::Grow, 26.0, self.lang.t("Full window"), t.text).clicked() {
                     self.act(Action::Compact(false));
+                }
+                let top = self.engine.settings.keep_on_top;
+                if icons::toggle(ui, Icon::Pin, 22.0, self.lang.t("Keep on Top"), top, t.accent, t.weak).clicked() {
+                    self.act(Action::KeepOnTop(!top));
                 }
             } else {
                 self.search_field(ui);
