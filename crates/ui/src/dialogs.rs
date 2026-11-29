@@ -35,23 +35,77 @@ pub enum Lyrics {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    NewPlaylist { name: String, items: Vec<Item> },
-    Smart { id: Option<String>, name: String, rules: Rules },
-    Rename { id: String, name: String },
-    DeletePlaylist { id: String, name: String },
-    Remove { ids: Vec<String> },
-    Info { ids: Vec<String>, fields: Vec<(Tag, Text)>, lyrics: Lyrics, about: String },
-    Station { name: String, url: String },
-    Server { name: String, url: String, user: String, password: String },
-    Soloist { path: String, key: String },
+    NewPlaylist {
+        name: String,
+        items: Vec<Item>,
+    },
+    Smart {
+        id: Option<String>,
+        name: String,
+        rules: Rules,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    DeletePlaylist {
+        id: String,
+        name: String,
+    },
+    Remove {
+        ids: Vec<String>,
+    },
+    Info {
+        ids: Vec<String>,
+        fields: Vec<(Tag, Text)>,
+        lyrics: Lyrics,
+        about: String,
+    },
+    Station {
+        name: String,
+        url: String,
+    },
+    Server {
+        name: String,
+        url: String,
+        user: String,
+        password: String,
+    },
+    Soloist {
+        path: String,
+        key: String,
+    },
     ImportLibrary,
-    Incoming { incoming: Incoming, copy: bool },
-    AddFolder { path: PathBuf, copy: bool },
-    Song { title: String, artist: String, album: String },
-    Link { id: String, service: Service, song: Box<Info>, query: String, asked: String, page: String },
-    TypePath { want: Want, path: String, missing: bool },
+    Incoming {
+        incoming: Incoming,
+        copy: bool,
+    },
+    AddFolder {
+        path: PathBuf,
+        copy: bool,
+    },
+    Song {
+        title: String,
+        artist: String,
+        album: String,
+    },
+    Link {
+        id: String,
+        service: Service,
+        song: Box<Info>,
+        query: String,
+        asked: String,
+        page: String,
+    },
+    TypePath {
+        want: Want,
+        path: String,
+        missing: bool,
+    },
     Settings,
     About,
+    /// The files the last addition could not take in.
+    NotAdded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +472,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         }
         Dialog::Settings => settings(app, ui),
         Dialog::TypePath { want, path, missing } => type_path(app, ui, want, path, *missing),
+        Dialog::NotAdded => not_added(app, ui),
         Dialog::About => {
             ui.heading("MusicCraft");
             ui.label(app.lang.f("Version {}", env!("CARGO_PKG_VERSION")));
@@ -433,6 +488,38 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
             !ui.button(app.lang.t("Close")).clicked()
         }
     }
+}
+
+/// Every file the last addition could not take in, with the reason, to be read or copied.
+fn not_added(app: &mut App, ui: &mut Ui) -> bool {
+    let weak = tokens(ui).weak;
+    ui.heading(app.lang.t("Files Not Added"));
+    let lines: Vec<String> =
+        app.engine.not_added.iter().map(|(path, why)| format!("{}: {}", path.display(), app.lang.t(why))).collect();
+    ui.label(app.lang.f("Files: {}", app.lang.number(lines.len())));
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for line in &lines {
+            ui.label(egui::RichText::new(line).monospace().size(12.5));
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            app.lang
+                .t("A file that is only in the cloud may not have downloaded in time: adding it again usually works."),
+        )
+        .color(weak),
+    );
+    ui.add_space(8.0);
+    let mut open = true;
+    ui.horizontal(|ui| {
+        if ui.button(app.lang.t("Copy the List")).clicked() {
+            ui.ctx().copy_text(lines.join("\n"));
+        }
+        if ui.button(app.lang.t("Close")).clicked() {
+            open = false;
+        }
+    });
+    open
 }
 
 /// Takes a typed path, for what the file chooser would have been opened for.

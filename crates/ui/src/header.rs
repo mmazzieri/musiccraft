@@ -2,6 +2,7 @@
 //! the lyrics.
 
 use crate::app::{Action, App, Tab, View};
+use crate::dialogs::Dialog;
 use crate::i18n::time;
 use crate::icons::{self, Icon};
 use crate::table::cell_text;
@@ -284,9 +285,16 @@ impl App {
         ui.horizontal(|ui| {
             if let Some(n) = self.engine.notices.last().cloned() {
                 let color = if n.error { t.error } else { t.text };
-                let text = self.lang.f(&n.text, self.lang.t(&n.detail));
+                let text = self.lang.f(&n.text, n.detail_with(self.lang.t(&n.detail)));
                 if icons::button(ui, Icon::Close, 18.0, self.lang.t("Dismiss"), t.weak).clicked() {
                     self.act(Action::Dismiss);
+                }
+                let listed = n.error
+                    && !self.engine.not_added.is_empty()
+                    && [musiccraft_engine::core::NOT_ADDED, musiccraft_engine::core::NOT_COPIED]
+                        .contains(&n.text.as_str());
+                if listed && ui.button(self.lang.t("Show the Files")).clicked() {
+                    self.dialog = Some(Dialog::NotAdded);
                 }
                 ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
                 return;

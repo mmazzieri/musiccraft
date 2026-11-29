@@ -131,7 +131,7 @@ fn run() -> Result<Value, String> {
     }?;
     engine.settle(WAIT);
     match engine.notices.iter().find(|n| n.error) {
-        Some(n) => Err(n.text.replacen("{}", &n.detail, 1)),
+        Some(n) => Err(n.english()),
         None => Ok(answer),
     }
 }

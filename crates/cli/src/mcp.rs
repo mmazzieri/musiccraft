@@ -99,7 +99,7 @@ impl LibraryTools {
         let answer = self.engine.run(command)?;
         self.engine.settle(WAIT);
         match self.engine.notices.iter().find(|n| n.error) {
-            Some(n) => Err(n.text.replacen("{}", &n.detail, 1)),
+            Some(n) => Err(n.english()),
             None => Ok(answer),
         }
     }

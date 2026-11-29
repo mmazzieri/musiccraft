@@ -42,6 +42,14 @@ const FORGET_MS: u64 = 30 * 24 * 3600 * 1000;
 const SEARCH_PACE: Duration = Duration::from_millis(350);
 /// How many songs in a row are passed over because they cannot be played.
 const MAX_PASSED: usize = 20;
+
+/// Says how many files an addition could not take in; `Engine::not_added` lists them.
+pub const NOT_ADDED: &str = "Files not added: {}";
+/// The same for an exported library, whose songs are added without the files.
+pub const NOT_COPIED: &str = "Files not copied, whose songs were added without them: {}";
+
+/// Why a file far shorter than its song cannot be played.
+pub const DAMAGED: &str = "the file is damaged: it is much shorter than the song";
 const MAX_LIST: u64 = 64 * 1024 * 1024;
 const SOLOIST_KEY: &str = "soloist-key";
 
@@ -79,6 +87,20 @@ pub struct Notice {
     /// What the text's `{}` stands for.
     pub detail: String,
     pub error: bool,
+    /// What the detail is about, such as a song's title, shown before it; never translated.
+    pub subject: String,
+}
+
+impl Notice {
+    /// What stands for the text's `{}`: the subject, then `detail`, which may be translated.
+    pub fn detail_with(&self, detail: &str) -> String {
+        if self.subject.is_empty() { detail.to_owned() } else { format!("{}: {detail}", self.subject) }
+    }
+
+    /// The notice in English.
+    pub fn english(&self) -> String {
+        self.text.replacen("{}", &self.detail_with(&self.detail), 1)
+    }
 }
 
 enum Event {
@@ -144,6 +166,8 @@ struct Playing {
     counted: bool,
     /// Shown but not opened yet; playing starts it.
     held: bool,
+    /// The queue came to it by itself, so a failure passes on to the next song.
+    auto: bool,
 }
 
 pub struct Engine {
@@ -193,6 +217,8 @@ pub struct Engine {
     scanned: Instant,
     /// Files the last scan could not read.
     pub unreadable: Vec<(String, String)>,
+    /// The files the last addition could not take in, with the reason.
+    pub not_added: Vec<(PathBuf, String)>,
     /// Test libraries read nothing from the credential store.
     use_secrets: bool,
 }
@@ -272,6 +298,7 @@ impl Engine {
             looked: Instant::now(),
             scanned: Instant::now(),
             unreadable: Vec::new(),
+            not_added: Vec::new(),
             use_secrets,
         };
         if let Some(path) = e.settings.library.clone()
@@ -287,7 +314,10 @@ impl Engine {
     }
 
     fn notice(&mut self, text: &str, detail: &str, error: bool) {
-        let n = Notice { text: text.to_owned(), detail: detail.to_owned(), error };
+        self.say(Notice { text: text.to_owned(), detail: detail.to_owned(), error, subject: String::new() });
+    }
+
+    fn say(&mut self, n: Notice) {
         if self.notices.last() != Some(&n) {
             self.notices.push(n);
         }
@@ -450,11 +480,13 @@ impl Engine {
                     self.error("Some files could not be added: {}", "no music files were found there");
                     return;
                 }
-                if let Some((path, why)) = r.failed.first() {
-                    self.error("Some files could not be added: {}", &format!("{} ({why})", path.display()));
-                }
                 let detail = format!("{} / {}", r.copied, r.duplicates);
                 self.notice("Songs added / already there: {}", &detail, false);
+                // Said last, so that it is the one in view.
+                self.not_added = r.failed;
+                if !self.not_added.is_empty() {
+                    self.error(NOT_ADDED, &self.not_added.len().to_string());
+                }
                 self.start_scan();
             }
             Event::ExportedRead(path, result) => {
@@ -959,8 +991,9 @@ impl Engine {
         self.player.stop();
         self.playing = None;
         self.waiting = None;
-        let title = self.queue.current().map(|i| self.meta(i).title).unwrap_or_default();
-        self.error("The song cannot be played: {}", &format!("{title}: {why}"));
+        let subject = self.queue.current().map(|i| self.meta(i).title).unwrap_or_default();
+        let text = "The song cannot be played: {}".to_owned();
+        self.say(Notice { text, detail: why.to_owned(), error: true, subject });
         if auto && self.passed < MAX_PASSED {
             self.passed += 1;
             self.advance(false);
@@ -1001,6 +1034,7 @@ impl Engine {
             number: 0,
             counted: false,
             held: false,
+            auto,
         });
         if !remote && let Some(r) = &self.remote {
             r.stop();
@@ -1021,10 +1055,10 @@ impl Engine {
                 return;
             }
         }
-        self.passed = 0;
         self.look_ahead();
         let item = play;
         if remote {
+            self.passed = 0;
             self.player.stop();
             match self.spotify() {
                 Some(account) => {
@@ -1078,6 +1112,7 @@ impl Engine {
                 number: 0,
                 counted: false,
                 held: true,
+                auto: false,
             });
         }
     }
@@ -1195,6 +1230,7 @@ impl Engine {
                     number,
                     counted: false,
                     held: false,
+                    auto: true,
                 });
                 self.look_ahead();
             } else {
@@ -1212,10 +1248,16 @@ impl Engine {
                 self.advance(true);
             }
             Status::Failed => {
-                self.playing = None;
-                self.error("The song cannot be played: {}", &s.error);
+                let damaged = self.lib.as_ref().and_then(|l| l.track(&p.play.id)).is_some_and(|t| t.info.cut_short());
+                let why = if p.play.source == Source::Local && damaged { DAMAGED } else { &s.error };
+                let auto = p.auto;
+                self.unplayable(why, auto);
             }
             Status::Playing => {
+                // A song that gives sound ends a run of songs passed over.
+                if !s.position.is_zero() {
+                    self.passed = 0;
+                }
                 let left = p.meta.duration_ms.saturating_sub(millis(s.position));
                 if self.preloaded.is_none() && p.meta.duration_ms > 0 && left < PRELOAD_MS {
                     self.preload();
@@ -1627,10 +1669,13 @@ impl Engine {
             }
             Command::Info => {
                 let unreadable = self.unreadable.clone();
+                let not_added: Vec<Value> =
+                    self.not_added.iter().map(|(path, why)| json!({ "path": path, "why": why })).collect();
                 let lib = self.lib_mut()?;
                 return Ok(json!({
                     "folder": lib.root(), "songs": lib.len(), "playlists": lib.playlists().len(),
                     "computers": lib.devices(), "warnings": lib.warnings(), "unreadable": unreadable,
+                    "not_added": not_added,
                 }));
             }
         }
@@ -1893,12 +1938,12 @@ impl Engine {
         });
         let made = lib.add_playlists(lists.collect());
         let songs = history.len();
-        if let Some((path, why)) = t.failed.first() {
-            let detail = format!("{} - {} ({why})", t.failed.len(), path.display());
-            self.error("Files not copied, whose songs were added without them: {}", &detail);
-        }
         let detail = format!("{songs} / {} / {made}", t.copied);
         self.notice("Library imported. Songs / files copied / playlists: {}", &detail, false);
+        self.not_added = t.failed;
+        if !self.not_added.is_empty() {
+            self.error(NOT_COPIED, &self.not_added.len().to_string());
+        }
     }
 
     fn export_playlist(&mut self, id: &str, path: &Path) -> Result<Value, String> {
@@ -2110,6 +2155,42 @@ mod tests {
         assert!(b.picture(&item, &meta).is_some(), "the picture inside the file is shown");
     }
 
+    /// The last word of an addition says how many files it left out, all of them are listed with
+    /// the reason, and a file cut short says so when it is played.
+    #[test]
+    fn files_that_cannot_be_read_are_reported() {
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        crate::demo::write_album(outside.path(), 0, 1, 1).unwrap();
+        std::fs::write(outside.path().join("rotto.mp3"), b"not music").unwrap();
+        // One second of sound whose header says four minutes, in a form no decoder takes.
+        let mut bytes = crate::demo::wav(1, 1);
+        bytes[20..22].copy_from_slice(&3u16.to_le_bytes());
+        bytes[24..32].copy_from_slice(&[33, 0, 0, 0, 33, 0, 0, 0]);
+        std::fs::write(outside.path().join("Corto.wav"), &bytes).unwrap();
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.run(Command::Import { paths: vec![outside.path().to_owned()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        let last = e.notices.last().unwrap();
+        assert!(last.error && last.text == super::NOT_ADDED, "the left-out files are the word in view");
+        assert_eq!(e.not_added.len(), 1);
+        assert!(e.not_added[0].0.ends_with("rotto.mp3"));
+        assert_eq!(e.run(Command::Info).unwrap()["not_added"].as_array().unwrap().len(), 1);
+        let cut = songs(&mut e, "corto");
+        let id = cut[0]["id"].as_str().unwrap().to_owned();
+        assert!(e.library().unwrap().track(&id).unwrap().info.cut_short());
+        e.run(Command::Play { items: vec![Item::local(&id)], start: 0 }).unwrap();
+        let said = |e: &Engine| e.notices.iter().any(|n| n.error && n.subject == "Corto" && n.detail == super::DAMAGED);
+        for _ in 0..500 {
+            e.tick();
+            if said(&e) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(said(&e), "{:?}", e.notices);
+    }
+
     /// A folder added without copying: its songs are in the library and play from where they are,
     /// nothing is copied, an edit goes into the file there, and once the folder is taken away they
     /// stay as songs without a file.
@@ -2207,7 +2288,7 @@ mod tests {
         assert_eq!(e.library().unwrap().track(&items[0].id).unwrap().links["server:two"].id, "b7");
         e.run(Command::Play { items: items.clone(), start: 1 }).unwrap();
         assert!(e.now().item.is_none());
-        assert!(e.notices.iter().any(|n| n.error && n.detail.contains("Notte")));
+        assert!(e.notices.iter().any(|n| n.error && n.subject == "Notte"));
     }
 
     /// With a service that plays only in its own app, the song's page is opened and the queue waits

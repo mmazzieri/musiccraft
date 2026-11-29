@@ -375,3 +375,12 @@ the folder cannot be read	la cartella non si può leggere
 it is not a folder	non è una cartella
 it is inside the library folder, whose songs are there already	è dentro la cartella della libreria, i cui brani ci sono già
 that folder was added already	quella cartella è già stata aggiunta
+the file is damaged: it is much shorter than the song	il file è danneggiato: è molto più corto del brano
+no sound could be read from the file	dal file non si è potuto leggere alcun suono
+Files not added: {}	File non aggiunti: {}
+Show the Files	Mostra i file
+Files Not Added	File non aggiunti
+Files: {}	File: {}
+A file that is only in the cloud may not have downloaded in time: adding it again usually works.	Un file che è solo nel cloud potrebbe non essersi scaricato in tempo: di solito aggiungerlo di nuovo funziona.
+Copy the List	Copia l'elenco
+the file cannot be decoded	il file non si può decodificare

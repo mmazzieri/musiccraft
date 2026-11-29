@@ -33,6 +33,7 @@ pub fn track_row(t: &Track, service: &str) -> Row {
         added: t.added,
         presence,
         lacking: t.presence.needs_service() && t.links.get(service).is_some_and(|l| l.id.is_empty()),
+        damaged: !t.presence.needs_service() && t.info.cut_short(),
     }
 }
 

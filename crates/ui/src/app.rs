@@ -605,7 +605,7 @@ impl eframe::App for App {
         let warning = self.warning.take();
         let spoken = match (now.status, self.engine.notices.last()) {
             _ if warning.is_some() => warning.unwrap_or_default(),
-            (_, Some(n)) => self.lang.f(&n.text, self.lang.t(&n.detail)),
+            (_, Some(n)) => self.lang.f(&n.text, n.detail_with(self.lang.t(&n.detail))),
             (NowStatus::Playing, _) => self.lang.f2("Playing: {}, {}", &now.meta.title, &now.meta.artist),
             (NowStatus::Elsewhere, _) => self.lang.f("Opened in {}", &now.via),
             (NowStatus::Paused, _) => self.lang.t("Paused").to_owned(),
