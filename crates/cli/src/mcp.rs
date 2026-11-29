@@ -2,6 +2,8 @@
 //!
 //! The tools are the engine's commands that concern the library and its playlists. Playing,
 //! services, radio and accounts reach the network or other programs, so an agent has none of them.
+//! It can list this computer's sound outputs, but not choose one: the choice is the player's, and
+//! this server plays nothing.
 
 use crate::WAIT;
 use crate::confine::{Access, Confinement, no_links};
@@ -141,6 +143,13 @@ impl Tools for LibraryTools {
                     json!({"search": string("Words to look for; none for every song"), "sort": string("title, artist, album, genre, year, time, rating, loved, plays, added or lastplayed"), "descending": on(), "limit": count("Most songs; 100 without it, 0 for all")}),
                     &[],
                 ),
+                read,
+            ),
+            tool(
+                "outputs",
+                "List sound outputs",
+                "The sound outputs of this computer, which one the system plays on and which one is chosen.",
+                none(),
                 read,
             ),
             tool("albums", "List albums", data, none(), read),
@@ -325,9 +334,16 @@ mod tests {
         std::fs::write(&outside, b"RIFF").unwrap();
         refused(&mut t, "import", json!({"path": outside}));
         refused(&mut t, "import", json!({"path": p.dir("in")}));
-        for name in
-            ["play", "library_open", "server_add", "spotify_sign_in", "soloist_start", "station_add", "songs_import"]
-        {
+        for name in [
+            "play",
+            "output",
+            "library_open",
+            "server_add",
+            "spotify_sign_in",
+            "soloist_start",
+            "station_add",
+            "songs_import",
+        ] {
             refused(&mut t, name, json!({"path": outside, "name": "x", "url": "http://127.0.0.1", "items": []}));
         }
     }

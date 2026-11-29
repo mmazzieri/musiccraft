@@ -346,6 +346,9 @@ impl Thread {
                     Opening { number, cancel: stream::Cancel::default(), start, paused, next: false },
                 );
             }
+            // While another output stands in, the next song waits for its own load, which looks
+            // for the output chosen again.
+            Cmd::Preload { .. } if self.standing_in => {}
             Cmd::Preload { input, level, number } => {
                 let idle = self.player.as_ref().is_none_or(rodio::Player::empty);
                 if self.next.is_none() && self.opening.is_none() && !idle {
@@ -542,24 +545,36 @@ fn open_device(wanted: Option<&str>) -> Result<(rodio::stream::MixerDeviceSink, 
         let health = health::Health::default();
         builder.with_error_callback(health.callback()).open_sink_or_fallback().map(|sink| (sink, health))
     };
-    if let Some(name) = wanted {
-        let devices = rodio::cpal::default_host().output_devices().map_err(|e| e.to_string())?;
-        let chosen = devices.into_iter().find(|d| d.description().is_ok_and(|desc| desc.name() == name));
-        if let Some((sink, health)) =
-            chosen.and_then(|d| rodio::stream::DeviceSinkBuilder::from_device(d).and_then(attempt).ok())
-        {
-            return Ok((sink, health, false));
-        }
+    let named = |name: &str| {
+        let devices = rodio::cpal::default_host().output_devices().ok()?;
+        let chosen = devices.into_iter().find(|d| d.description().is_ok_and(|desc| desc.name() == name))?;
+        rodio::stream::DeviceSinkBuilder::from_device(chosen).and_then(attempt).ok()
+    };
+    let other = || {
+        let first = rodio::stream::DeviceSinkBuilder::from_default_device().and_then(attempt);
+        first.or_else(|original| {
+            let devices = rodio::cpal::default_host().output_devices().map_err(|_| original.to_string())?;
+            devices
+                .filter(|d| d.description().is_ok_and(|desc| desc.driver().is_some_and(|driver| driver != "null")))
+                .find_map(|d| rodio::stream::DeviceSinkBuilder::from_device(d).and_then(attempt).ok())
+                .ok_or_else(|| original.to_string())
+        })
+    };
+    let ((sink, health), standing_in) = choose(wanted, named, other)?;
+    Ok((sink, health, standing_in))
+}
+
+/// Opens the output chosen when it can, else another (`other`), and says whether that one is
+/// standing in for the output chosen.
+fn choose<T>(
+    wanted: Option<&str>,
+    named: impl FnOnce(&str) -> Option<T>,
+    other: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, bool), String> {
+    if let Some(found) = wanted.and_then(named) {
+        return Ok((found, false));
     }
-    let first = rodio::stream::DeviceSinkBuilder::from_default_device().and_then(attempt);
-    let (sink, health) = first.or_else(|original| {
-        let devices = rodio::cpal::default_host().output_devices().map_err(|_| original.to_string())?;
-        devices
-            .filter(|d| d.description().is_ok_and(|desc| desc.driver().is_some_and(|driver| driver != "null")))
-            .find_map(|d| rodio::stream::DeviceSinkBuilder::from_device(d).and_then(attempt).ok())
-            .ok_or_else(|| original.to_string())
-    })?;
-    Ok((sink, health, wanted.is_some()))
+    other().map(|t| (t, wanted.is_some()))
 }
 
 /// Opens a song, turning a decoder that panics on a strange file (one that says its sample rate
@@ -609,7 +624,7 @@ fn open(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANNOT_DECODE, Input, open_safely, stream};
+    use super::{CANNOT_DECODE, Input, choose, open_safely, stream};
 
     /// A file whose header says its sample rate is 0 makes the decoder panic; it is an error
     /// instead.
@@ -631,5 +646,16 @@ mod tests {
         std::fs::write(&path, &wav).unwrap();
         let result = open_safely(&Input::File(path), &stream::Cancel::default());
         assert_eq!(result.err().as_deref(), Some(CANNOT_DECODE));
+    }
+
+    #[test]
+    fn a_missing_output_is_stood_in_for() {
+        let named = |name: &str| (name == "Desk speakers").then_some("Desk speakers");
+        let other = || Ok("System default");
+        assert_eq!(choose(Some("Headphones"), named, other), Ok(("System default", true)));
+        assert_eq!(choose(Some("Desk speakers"), named, other), Ok(("Desk speakers", false)));
+        assert_eq!(choose(None, named, other), Ok(("System default", false)));
+        let none = || Err::<&str, _>("no output".to_owned());
+        assert!(choose(Some("Headphones"), named, none).is_err());
     }
 }

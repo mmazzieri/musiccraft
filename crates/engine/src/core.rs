@@ -224,6 +224,8 @@ pub struct Engine {
     taken: Option<Box<Taken>>,
     checking: usize,
     resolving: u64,
+    /// Whether the station being looked up waits, paused, once found.
+    resolving_paused: bool,
     pub notices: Vec<Notice>,
     dirty_since: Option<Instant>,
     looked: Instant,
@@ -311,6 +313,7 @@ impl Engine {
             taken: None,
             checking: 0,
             resolving: 0,
+            resolving_paused: false,
             notices: Vec::new(),
             dirty_since: None,
             looked: Instant::now(),
@@ -356,23 +359,40 @@ impl Engine {
             return Ok(());
         }
         let s = self.player.state();
+        // What is playing goes on at the new output: its input is made ready first, so that a song
+        // that can no longer be opened goes on where it is, and the output stays as it was.
+        let mut reload = None;
+        if let Some(p) = &self.playing
+            && !(p.remote || p.held || p.elsewhere.is_some() || p.number == 0 || s.current != p.number)
+        {
+            let paused = match s.status {
+                Status::Playing | Status::Loading => Some(false),
+                Status::Paused => Some(true),
+                Status::Stopped | Status::Ended | Status::Failed => None,
+            };
+            if let Some(paused) = paused {
+                let play = p.play.clone();
+                // A station's playlist file is read again for its stream.
+                let station = play.source == Source::Radio && radio::is_playlist(&play.id);
+                reload =
+                    Some(if station { (None, play.id, paused) } else { (Some(self.input(&play)?), play.id, paused) });
+            }
+        }
         self.player.set_output(name.clone());
         self.change_settings(|st| st.output = name);
         self.fallback_said = false;
-        let Some(p) = &self.playing else { return Ok(()) };
-        if p.remote || p.held || p.elsewhere.is_some() || p.number == 0 || s.current != p.number {
-            return Ok(());
-        }
-        let paused = match s.status {
-            Status::Playing | Status::Loading => false,
-            Status::Paused => true,
-            Status::Stopped | Status::Ended | Status::Failed => return Ok(()),
-        };
-        let play = p.play.clone();
-        let input = self.input(&play)?;
-        let n = self.player.load(input, Some(tags::leveling), s.position, paused);
-        if let Some(p) = &mut self.playing {
-            p.number = n;
+        match reload {
+            Some((Some(input), _, paused)) => {
+                let n = self.player.load(input, Some(tags::leveling), s.position, paused);
+                if let Some(p) = &mut self.playing {
+                    p.number = n;
+                }
+            }
+            Some((None, url, paused)) => {
+                self.player.stop();
+                self.resolve(url, paused);
+            }
+            None => {}
         }
         Ok(())
     }
@@ -603,7 +623,8 @@ impl Engine {
                 self.resolving = 0;
                 match url {
                     Ok(url) => {
-                        let n = self.player.load(Input::Url { url, live: true }, None, Duration::ZERO, false);
+                        let paused = self.resolving_paused;
+                        let n = self.player.load(Input::Url { url, live: true }, None, Duration::ZERO, paused);
                         if let Some(p) = &mut self.playing {
                             p.number = n;
                         }
@@ -1157,7 +1178,7 @@ impl Engine {
         }
         if item.source == Source::Radio && radio::is_playlist(&item.id) {
             self.player.stop();
-            self.resolve(item.id);
+            self.resolve(item.id, false);
             return;
         }
         match self.input(&item) {
@@ -1201,9 +1222,10 @@ impl Engine {
     }
 
     /// Reads a station's playlist file to find its stream.
-    fn resolve(&mut self, url: String) {
+    fn resolve(&mut self, url: String, paused: bool) {
         let token = now_ms().max(1);
         self.resolving = token;
+        self.resolving_paused = paused;
         let tx = self.tx.clone();
         let started = crate::spawn("station", move || {
             let found = radio::fetch(&url).map_err(text).and_then(|bytes| {
@@ -1786,7 +1808,8 @@ impl Engine {
                 return Ok(json!({
                     "folder": lib.root().to_string_lossy(), "songs": lib.len(), "playlists": lib.playlists().len(),
                     "computers": lib.devices(), "warnings": lib.warnings(), "unreadable": unreadable,
-                    "not_added": not_added,
+                    "not_added": not_added, "output": self.settings.output,
+                    "output_standing_in": self.settings.output.is_some() && self.player.state().fallback,
                 }));
             }
         }
