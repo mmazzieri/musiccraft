@@ -2,6 +2,8 @@
 //!
 //! The tools are the engine's commands that concern the library and its playlists. Playing,
 //! services, radio and accounts reach the network or other programs, so an agent has none of them.
+//! It can list this computer's sound outputs, but not choose one: the choice is the player's, and
+//! this server plays nothing.
 
 use crate::WAIT;
 use crate::confine::{Access, Confinement, no_links};
@@ -96,7 +98,20 @@ impl LibraryTools {
         args.insert("cmd".to_owned(), json!(name));
         let command: Command = serde_json::from_value(Value::Object(args)).map_err(|e| e.to_string())?;
         self.engine.notices.clear();
-        let answer = self.engine.run(command)?;
+        let mut answer = self.engine.run(command)?;
+        if name == "info"
+            && let Some(o) = answer.as_object_mut()
+        {
+            // The player's output is not known to this server either.
+            o.remove("output");
+            o.remove("output_standing_in");
+        }
+        if name == "outputs" {
+            // This server keeps its own settings: what the player chose is not known here.
+            answer = json!({ "outputs": answer["outputs"].as_array().map(|list| {
+                list.iter().map(|o| json!({ "name": o["name"], "default": o["default"] })).collect::<Vec<_>>()
+            }).unwrap_or_default() });
+        }
         self.engine.settle(WAIT);
         match self.engine.failure() {
             Some(why) => Err(why),
@@ -141,6 +156,13 @@ impl Tools for LibraryTools {
                     json!({"search": string("Words to look for; none for every song"), "sort": string("title, artist, album, genre, year, time, rating, loved, plays, added or lastplayed"), "descending": on(), "limit": count("Most songs; 100 without it, 0 for all")}),
                     &[],
                 ),
+                read,
+            ),
+            tool(
+                "outputs",
+                "List sound outputs",
+                "The sound outputs of this computer and which one the system plays on.",
+                none(),
                 read,
             ),
             tool("albums", "List albums", data, none(), read),
@@ -316,6 +338,19 @@ mod tests {
     }
 
     #[test]
+    fn outputs_are_listed_without_a_choice_this_server_cannot_know() {
+        let p = Place::new();
+        let mut t = p.open().unwrap();
+        let info = ok(&mut t, "info", json!({}));
+        assert!(info.get("output").is_none() && info.get("output_standing_in").is_none());
+        let answer = ok(&mut t, "outputs", json!({}));
+        assert!(answer.get("chosen").is_none());
+        for o in answer["outputs"].as_array().unwrap() {
+            assert!(o.get("chosen").is_none());
+        }
+    }
+
+    #[test]
     fn only_files_of_the_roots_are_added_and_nothing_reaches_the_network() {
         let p = Place::new();
         let mut t = p.open().unwrap();
@@ -325,9 +360,16 @@ mod tests {
         std::fs::write(&outside, b"RIFF").unwrap();
         refused(&mut t, "import", json!({"path": outside}));
         refused(&mut t, "import", json!({"path": p.dir("in")}));
-        for name in
-            ["play", "library_open", "server_add", "spotify_sign_in", "soloist_start", "station_add", "songs_import"]
-        {
+        for name in [
+            "play",
+            "output",
+            "library_open",
+            "server_add",
+            "spotify_sign_in",
+            "soloist_start",
+            "station_add",
+            "songs_import",
+        ] {
             refused(&mut t, name, json!({"path": outside, "name": "x", "url": "http://127.0.0.1", "items": []}));
         }
     }

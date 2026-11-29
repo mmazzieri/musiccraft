@@ -385,3 +385,8 @@ A file that is only in the cloud may not have downloaded in time: adding it agai
 Copy the List	Copia l'elenco
 the file cannot be decoded	il file non si può decodificare
 The song ended early: {}	Il brano si è interrotto prima della fine: {}
+Output	Uscita
+System Default	Predefinita di sistema
+{} (not connected)	{} (non collegata)
+Not connected, so the default output plays: {}	Non collegata, suona l'uscita predefinita: {}
+the output's name is too long	il nome dell'uscita è troppo lungo

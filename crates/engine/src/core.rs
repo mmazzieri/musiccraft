@@ -48,6 +48,11 @@ pub const NOT_ADDED: &str = "Files not added: {}";
 /// The same for an exported library, whose songs are added without the files.
 pub const NOT_COPIED: &str = "Files not copied, whose songs were added without them: {}";
 
+/// Says that the output chosen is not connected, so the default one plays.
+pub const STANDING_IN: &str = "Not connected, so the default output plays: {}";
+/// The longest output name taken.
+const MOST_OUTPUT_NAME: usize = 512;
+
 /// Why a file far shorter than its song cannot be played.
 pub const DAMAGED: &str = "the file is damaged: it is much shorter than the song";
 const MAX_LIST: u64 = 64 * 1024 * 1024;
@@ -219,6 +224,8 @@ pub struct Engine {
     taken: Option<Box<Taken>>,
     checking: usize,
     resolving: u64,
+    /// Whether the station being looked up waits, paused, once found.
+    resolving_paused: bool,
     pub notices: Vec<Notice>,
     dirty_since: Option<Instant>,
     looked: Instant,
@@ -227,6 +234,10 @@ pub struct Engine {
     pub unreadable: Vec<(String, String)>,
     /// The files the last addition could not take in, with the reason.
     pub not_added: Vec<(PathBuf, String)>,
+    /// The player was last seen standing in the default output for the one chosen.
+    fallback_said: bool,
+    /// The sound outputs, read at most every few seconds, since the system can be slow to list them.
+    outputs: Option<(Instant, Vec<musiccraft_player::Output>)>,
     /// Test libraries read nothing from the credential store.
     use_secrets: bool,
 }
@@ -266,6 +277,7 @@ impl Engine {
         let player = Player::new();
         player.set_volume(f32::from(settings.volume.min(100)) / 100.0);
         player.set_even(settings.even_volume);
+        player.set_output(settings.output.clone());
         let mut e = Engine {
             dir: dir.to_owned(),
             queue: Queue::new(settings.shuffle, settings.repeat),
@@ -301,12 +313,15 @@ impl Engine {
             taken: None,
             checking: 0,
             resolving: 0,
+            resolving_paused: false,
             notices: Vec::new(),
             dirty_since: None,
             looked: Instant::now(),
             scanned: Instant::now(),
             unreadable: Vec::new(),
             not_added: Vec::new(),
+            fallback_said: false,
+            outputs: None,
             use_secrets,
         };
         if let Some(path) = e.settings.library.clone()
@@ -323,6 +338,74 @@ impl Engine {
 
     fn notice(&mut self, text: &str, detail: &str, error: bool) {
         self.say(Notice { text: text.to_owned(), detail: detail.to_owned(), error, subject: String::new() });
+    }
+
+    /// The sound outputs of this computer, read again when the list is a few seconds old.
+    pub fn outputs(&mut self) -> &[musiccraft_player::Output] {
+        let stale = self.outputs.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(3));
+        if stale {
+            self.outputs = Some((Instant::now(), musiccraft_player::outputs()));
+        }
+        self.outputs.as_ref().map_or(&[], |(_, list)| list.as_slice())
+    }
+
+    /// Plays on another output, carrying on with the song where it was.
+    fn set_output(&mut self, name: Option<String>) -> Result<(), String> {
+        let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        if name.as_ref().is_some_and(|n| n.len() > MOST_OUTPUT_NAME) {
+            return Err("the output's name is too long".to_owned());
+        }
+        if name == self.settings.output {
+            return Ok(());
+        }
+        // The next song may have just taken over from the one the engine knows: catch up first.
+        self.follow_playback();
+        let mut s = self.player.state();
+        if self.preloaded.as_ref().is_some_and(|(n, _, _)| *n == s.current) {
+            self.follow_playback();
+            s = self.player.state();
+        }
+        // What is playing goes on at the new output: its input is made ready first, so that a song
+        // that can no longer be opened goes on where it is, and the output stays as it was.
+        let mut reload = None;
+        if let Some(p) = &self.playing
+            && !(p.remote || p.held || p.elsewhere.is_some() || p.number == 0 || s.current != p.number)
+        {
+            let paused = match s.status {
+                Status::Playing => Some(false),
+                Status::Loading => Some(s.opens_paused),
+                Status::Paused => Some(true),
+                Status::Stopped | Status::Ended | Status::Failed => None,
+            };
+            if let Some(paused) = paused {
+                let play = p.play.clone();
+                // A station's playlist file is read again for its stream.
+                let station = play.source == Source::Radio && radio::is_playlist(&play.id);
+                reload =
+                    Some(if station { (None, play.id, paused) } else { (Some(self.input(&play)?), play.id, paused) });
+            }
+        }
+        self.player.set_output(name.clone());
+        self.change_settings(|st| st.output = name);
+        self.fallback_said = false;
+        if reload.is_some() {
+            // The song made ready ahead went with the old output.
+            self.preloaded = None;
+        }
+        match reload {
+            Some((Some(input), _, paused)) => {
+                let n = self.player.load(input, Some(tags::leveling), s.position, paused);
+                if let Some(p) = &mut self.playing {
+                    p.number = n;
+                }
+            }
+            Some((None, url, paused)) => {
+                self.player.stop();
+                self.resolve(url, paused);
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// Keeps the files an addition left out, and lets go of the notices about an earlier list.
@@ -551,7 +634,8 @@ impl Engine {
                 self.resolving = 0;
                 match url {
                     Ok(url) => {
-                        let n = self.player.load(Input::Url { url, live: true }, None, Duration::ZERO, false);
+                        let paused = self.resolving_paused;
+                        let n = self.player.load(Input::Url { url, live: true }, None, Duration::ZERO, paused);
                         if let Some(p) = &mut self.playing {
                             p.number = n;
                         }
@@ -1105,7 +1189,7 @@ impl Engine {
         }
         if item.source == Source::Radio && radio::is_playlist(&item.id) {
             self.player.stop();
-            self.resolve(item.id);
+            self.resolve(item.id, false);
             return;
         }
         match self.input(&item) {
@@ -1149,9 +1233,10 @@ impl Engine {
     }
 
     /// Reads a station's playlist file to find its stream.
-    fn resolve(&mut self, url: String) {
+    fn resolve(&mut self, url: String, paused: bool) {
         let token = now_ms().max(1);
         self.resolving = token;
+        self.resolving_paused = paused;
         let tx = self.tx.clone();
         let started = crate::spawn("station", move || {
             let found = radio::fetch(&url).map_err(text).and_then(|bytes| {
@@ -1292,6 +1377,12 @@ impl Engine {
                 let why = if p.play.source == Source::Local && damaged { DAMAGED } else { &s.error };
                 let auto = p.auto;
                 self.unplayable(why, auto);
+            }
+            Status::Playing if s.fallback != self.fallback_said => {
+                self.fallback_said = s.fallback;
+                if let Some(name) = self.settings.output.clone().filter(|_| s.fallback) {
+                    self.notice(STANDING_IN, &name, false);
+                }
             }
             Status::Playing => {
                 // A song that gives sound ends a run of songs passed over.
@@ -1467,6 +1558,16 @@ impl Engine {
                 self.player.set_even(on);
                 self.change_settings(|s| s.even_volume = on);
             }
+            Command::Outputs => {
+                let chosen = self.settings.output.clone();
+                let list: Vec<Value> = self
+                    .outputs()
+                    .iter()
+                    .map(|o| json!({ "name": o.name, "default": o.default, "chosen": chosen.as_deref() == Some(o.name.as_str()) }))
+                    .collect();
+                return Ok(json!({ "outputs": list, "chosen": chosen }));
+            }
+            Command::Output { name } => self.set_output(name)?,
             Command::Repeat { mode } => {
                 self.queue.repeat = mode;
                 self.change_settings(|s| s.repeat = mode);
@@ -1718,7 +1819,8 @@ impl Engine {
                 return Ok(json!({
                     "folder": lib.root().to_string_lossy(), "songs": lib.len(), "playlists": lib.playlists().len(),
                     "computers": lib.devices(), "warnings": lib.warnings(), "unreadable": unreadable,
-                    "not_added": not_added,
+                    "not_added": not_added, "output": self.settings.output,
+                    "output_standing_in": self.settings.output.is_some() && self.player.state().fallback,
                 }));
             }
         }
@@ -2453,6 +2555,26 @@ mod tests {
             e.run(Command::Rate { ids: vec![first], stars: 5 }).unwrap();
         }
         assert!(files.iter().all(|f| f.exists()), "the original files stay");
+    }
+
+    /// The output chosen is a setting of this computer, kept whether or not it is connected and
+    /// never written to the shared folder; none follows the system's default.
+    #[test]
+    fn an_output_is_chosen_for_this_computer() {
+        let (root, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.settle(Duration::from_secs(30));
+        e.run(Command::Output { name: Some("  Casse USB  ".into()) }).unwrap();
+        assert_eq!(e.run(Command::Outputs).unwrap()["chosen"], "Casse USB");
+        assert!(e.run(Command::Output { name: Some("x".repeat(600)) }).is_err());
+        e.save_now();
+        assert_eq!(e.settings.output.as_deref(), Some("Casse USB"));
+        for f in root.path().join("Library").read_dir().unwrap() {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap_or_default();
+            assert!(!text.contains("Casse USB"), "another computer has other outputs");
+        }
+        e.run(Command::Output { name: Some(String::new()) }).unwrap();
+        assert!(e.settings.output.is_none(), "an empty name follows the default");
     }
 
     /// Commands survive the trip through JSON that the command line takes them on.
