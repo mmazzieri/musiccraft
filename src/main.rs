@@ -34,9 +34,11 @@ const HELP: &str = "MusicCraft
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        let mut value = || args.next().ok_or(format!("{a} needs a value"));
+    // Read as the system gives them: a file's name need not be text.
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let a = arg.to_string_lossy().into_owned();
+        let mut value = || args.next().map(|v| v.to_string_lossy().into_owned()).ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--demo" => options.demo = true,
             "--type-paths" => options.type_paths = true,
@@ -56,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("{other} is not an option of MusicCraft\n\n{HELP}").into());
             }
             // A file to play: its whole path, since a window already open may be elsewhere.
-            file => options.files.push(std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file))),
+            _ => options.files.push(std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(&arg))),
         }
     }
     if !options.files.is_empty()

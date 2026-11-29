@@ -1989,7 +1989,9 @@ impl Engine {
         // disk, not the whole library.
         let mut in_library: HashMap<std::ffi::OsString, Vec<(PathBuf, String)>> = HashMap::new();
         if let Some(lib) = self.lib.as_ref().filter(|_| !paths.is_empty()) {
-            for t in lib.tracks() {
+            // A song this computer has no file of (missing until the next scan) plays from the
+            // file opened, not from a service.
+            for t in lib.tracks().filter(|t| !t.presence.needs_service()) {
                 if let Some(file) = lib.file(&t.id)
                     && let Some(name) = file.file_name()
                 {

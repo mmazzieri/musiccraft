@@ -60,7 +60,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<Value, String> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Read as the system gives them: a file's name need not be text. `open` keeps its files as
+    // they are; every other word is read as text.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let offset = if args.first().is_some_and(|a| a == "--library") { 2 } else { 0 };
+    let files: Vec<PathBuf> = raw.iter().skip(offset + 1).map(PathBuf::from).collect();
     let mut library = None;
     if args.first().is_some_and(|a| a == "--library") {
         library = Some(PathBuf::from(args.get(1).ok_or("--library needs a folder")?));
@@ -139,7 +144,7 @@ fn run() -> Result<Value, String> {
             play(&mut engine)
         }
         "open" => {
-            let paths = rest.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p))).collect();
+            let paths = files.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
             let answer = engine.run(Command::PlayFiles { paths })?;
             for left in answer["left_out"].as_array().into_iter().flatten() {
                 eprintln!(
