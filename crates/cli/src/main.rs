@@ -96,7 +96,11 @@ fn run() -> Result<Value, String> {
         Some(path) => Engine::isolated(&dir.join("cli"), Some(path.clone())),
         None => Engine::new(&dir),
     };
-    if engine.library().is_none() {
+    // Files from the system play without a library.
+    let plays_files = |command: &Command| matches!(command, Command::PlayFiles { .. });
+    let runs_files = name == "run"
+        && rest.first().and_then(|j| serde_json::from_str::<Command>(j).ok()).is_some_and(|c| plays_files(&c));
+    if engine.library().is_none() && name != "open" && !runs_files {
         let why = engine.notices.pop().map(|n| n.detail).unwrap_or_default();
         return Err(format!("no library is open; choose one in the window or with --library. {why}"));
     }
@@ -116,7 +120,13 @@ fn run() -> Result<Value, String> {
         "run" => {
             let json = rest.first().ok_or("run needs a command in JSON")?;
             let command: Command = serde_json::from_str(json).map_err(|e| e.to_string())?;
-            engine.run(command)
+            let playing = plays_files(&command);
+            let answer = engine.run(command)?;
+            // Playing files keeps the program running until they end, as `open` does.
+            if playing {
+                play(&mut engine)?;
+            }
+            Ok(answer)
         }
         "play" => {
             let found = songs(&mut engine, &rest)?;

@@ -35,7 +35,14 @@ pub fn hand_over(data: &Path, paths: &[PathBuf]) -> bool {
     if !fresh {
         return false;
     }
+    // A request the window would not read is not written: this start plays the files itself.
+    if paths.len() > MAX_FILES {
+        return false;
+    }
     let Ok(text) = serde_json::to_string(paths) else { return false };
+    if text.len() as u64 > MAX_REQUEST {
+        return false;
+    }
     let name = uuid::Uuid::new_v4().simple().to_string();
     let request = folder(data).join(format!("{name}.json"));
     let partial = folder(data).join(format!("{name}.part"));
@@ -86,18 +93,27 @@ impl Listener {
             .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), p))
             .collect();
         requests.sort();
-        let mut files = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
         for (_, p) in requests {
             let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_REQUEST);
-            let read = if small { std::fs::read(&p).ok() } else { None };
+            let list = if small { std::fs::read(&p).ok() } else { None }
+                .and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok());
+            // A request that would take the files past the limit waits for the next pickup.
+            if let Some(list) = &list
+                && !files.is_empty()
+                && files.len().saturating_add(list.len()) > MAX_FILES
+            {
+                break;
+            }
             // Taken away first, so the second start knows the window has it.
             if std::fs::remove_file(&p).is_err() {
                 continue;
             }
-            if let Some(list) = read.and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()) {
+            if let Some(list) = list {
                 files.extend(list);
             }
         }
+        // Only a request written by hand can name more on its own.
         files.truncate(MAX_FILES);
         files
     }
@@ -110,7 +126,7 @@ impl Listener {
 
 #[cfg(test)]
 mod tests {
-    use super::{Listener, hand_over};
+    use super::{Listener, MAX_FILES, hand_over};
     use std::path::PathBuf;
 
     /// Without a window nothing is handed over; with one, the files reach it in their order and
@@ -137,5 +153,37 @@ mod tests {
         assert_eq!(got, files);
         window.close();
         assert!(!hand_over(dir.path(), &files));
+    }
+
+    /// Requests that together name more files than a pickup takes are not cut short: the last
+    /// waits for the next pickup, and a start with too many files keeps them.
+    #[test]
+    fn a_pickup_never_drops_files_of_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut window = Listener::new(dir.path());
+        assert!(window.take().is_empty());
+        let many: Vec<PathBuf> = (0..MAX_FILES).map(|n| PathBuf::from(format!("/m/{n}.mp3"))).collect();
+        assert!(!hand_over(dir.path(), &[many.clone(), vec![PathBuf::from("/m/x.mp3")]].concat()));
+        let open = dir.path().join("open");
+        std::fs::write(open.join("a.json"), serde_json::to_string(&many).unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(open.join("b.json"), r#"["/m/last.mp3"]"#).unwrap();
+        let mut all = Vec::new();
+        let mut pickups = 0;
+        loop {
+            window.beat = None;
+            let got = window.take();
+            if got.is_empty() {
+                break;
+            }
+            assert!(got.len() <= MAX_FILES);
+            pickups += 1;
+            all.extend(got);
+        }
+        assert_eq!(pickups, 2, "the second request waited for a pickup of its own");
+        all.sort();
+        let mut want = [many, vec![PathBuf::from("/m/last.mp3")]].concat();
+        want.sort();
+        assert_eq!(all, want);
     }
 }

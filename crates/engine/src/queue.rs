@@ -197,6 +197,17 @@ impl Queue {
         }
     }
 
+    /// Like `set` from the first item, but keeps the order given whatever the way of shuffling,
+    /// which stays as it was.
+    pub fn set_in_order(&mut self, items: Vec<Item>, places: Vec<Place>) {
+        let places = fit(places, items.len());
+        self.base.clone_from(&items);
+        self.base_places.clone_from(&places);
+        self.items = items;
+        self.places = places;
+        self.pos = 0;
+    }
+
     pub fn set_mode(&mut self, mode: ShuffleMode) {
         if mode == self.mode {
             return;

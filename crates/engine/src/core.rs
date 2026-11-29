@@ -1985,23 +1985,36 @@ impl Engine {
     fn play_files(&mut self, paths: Vec<PathBuf>) -> Result<Value, String> {
         let mut items = Vec::new();
         let mut left_out = Vec::new();
-        let in_library: HashMap<PathBuf, String> = match &self.lib {
-            Some(lib) if !paths.is_empty() => {
-                lib.tracks().filter_map(|t| Some((lib.file(&t.id)?.canonicalize().ok()?, t.id.clone()))).collect()
-            }
-            _ => HashMap::new(),
-        };
-        for path in paths.into_iter().take(crate::handoff::MAX_FILES) {
-            match playable(&path) {
-                Ok(()) => {}
-                Err(why) => {
-                    left_out.push(json!({ "path": path, "why": why }));
-                    continue;
+        // Library songs by file name, so that only the few with the same name are looked at on
+        // disk, not the whole library.
+        let mut in_library: HashMap<std::ffi::OsString, Vec<(PathBuf, String)>> = HashMap::new();
+        if let Some(lib) = self.lib.as_ref().filter(|_| !paths.is_empty()) {
+            for t in lib.tracks() {
+                if let Some(file) = lib.file(&t.id)
+                    && let Some(name) = file.file_name()
+                {
+                    in_library.entry(name.to_owned()).or_default().push((file.clone(), t.id.clone()));
                 }
             }
+        }
+        for path in paths.into_iter().take(crate::handoff::MAX_FILES) {
+            if let Err(why) = playable(&path) {
+                left_out.push(json!({ "path": path.to_string_lossy(), "why": why }));
+                continue;
+            }
             let real = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if let Some(id) = in_library.get(&real) {
-                items.push(Item::local(id));
+            // A song's id is text: a file whose name is not would be played from another path.
+            let Some(id) = real.to_str().map(str::to_owned) else {
+                left_out.push(json!({ "path": path.to_string_lossy(), "why": "the name of the file cannot be read" }));
+                continue;
+            };
+            let same = real.file_name().and_then(|n| in_library.get(n)).into_iter().flatten();
+            let found = same
+                .clone()
+                .find(|(f, _)| *f == path || *f == real)
+                .or_else(|| same.clone().find(|(f, _)| f.canonicalize().is_ok_and(|c| c == real)));
+            if let Some((_, track)) = found {
+                items.push(Item::local(track));
                 continue;
             }
             let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2015,7 +2028,7 @@ impl Engine {
                 track: info.track,
                 ..Meta::default()
             };
-            items.push(Item { source: Source::File, id: real.to_string_lossy().into_owned(), meta: Some(meta) });
+            items.push(Item { source: Source::File, id, meta: Some(meta) });
         }
         let playing = items.len();
         if !left_out.is_empty() {
@@ -2027,10 +2040,16 @@ impl Engine {
             self.error("These files cannot be played: {}", &names.join(", "));
         }
         if items.is_empty() {
-            return Err("none of the files can be played".to_owned());
+            let why: Vec<String> = left_out
+                .iter()
+                .map(|l| {
+                    format!("{} ({})", l["path"].as_str().unwrap_or_default(), l["why"].as_str().unwrap_or_default())
+                })
+                .collect();
+            return Err(format!("none of the files can be played: {}", why.join("; ")));
         }
         let places = self.places(&items);
-        self.queue.set(items, places, 0);
+        self.queue.set_in_order(items, places);
         self.start();
         Ok(json!({ "playing": playing, "left_out": left_out }))
     }
@@ -2464,7 +2483,10 @@ mod tests {
         std::fs::write(&text, b"hello").unwrap();
         let paths =
             vec![wavs[1].clone(), fake.clone(), in_library, outside.path().join("gone.flac"), text, wavs[0].clone()];
+        // Shuffle on does not change the order the files were given in, nor is it turned off.
+        e.run(Command::ShuffleBy { mode: crate::queue::ShuffleMode::Songs }).unwrap();
         let answer = e.run(Command::PlayFiles { paths }).unwrap();
+        assert_eq!(e.queue.mode(), crate::queue::ShuffleMode::Songs);
         assert_eq!(answer["playing"], 3);
         assert_eq!(answer["left_out"].as_array().unwrap().len(), 3);
         let queue = e.queue.items().to_vec();
@@ -2475,7 +2497,8 @@ mod tests {
         assert!(!queue[0].meta.as_ref().unwrap().title.is_empty());
         assert_eq!(e.library().unwrap().tracks().count(), before);
         assert!(e.run(Command::PlaylistNew { name: "No".into(), items: vec![queue[0].clone()] }).is_err());
-        assert!(e.run(Command::PlayFiles { paths: vec![fake] }).is_err());
+        let refused = e.run(Command::PlayFiles { paths: vec![fake] }).unwrap_err();
+        assert!(refused.contains("fake.mp3"), "the reason names the file: {refused}");
         e.run(Command::LibraryAdd { items: vec![queue[0].clone()] }).unwrap();
         e.settle(Duration::from_secs(30));
         assert_eq!(e.library().unwrap().tracks().count(), before + 1);
