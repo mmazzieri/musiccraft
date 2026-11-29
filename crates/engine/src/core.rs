@@ -131,6 +131,14 @@ struct Taken {
     failed: Vec<(PathBuf, String)>,
 }
 
+/// A song's file is in the music folder, at `to`; `new` when it was copied now.
+fn took(copied: &mut usize, places: &mut HashMap<u64, String>, music: &Path, number: u64, (to, new): (PathBuf, bool)) {
+    *copied += usize::from(new);
+    if let Some(rel) = musiccraft_library::import::below(music, &to) {
+        places.insert(number, rel);
+    }
+}
+
 /// What an exported library holds, for the person to see before it is taken in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Incoming {
@@ -317,6 +325,25 @@ impl Engine {
         self.say(Notice { text: text.to_owned(), detail: detail.to_owned(), error, subject: String::new() });
     }
 
+    /// Keeps the files an addition left out, and lets go of the notices about an earlier list.
+    fn set_not_added(&mut self, files: Vec<(PathBuf, String)>) {
+        self.notices.retain(|n| !(n.error && [NOT_ADDED, NOT_COPIED].contains(&n.text.as_str())));
+        self.not_added = files;
+    }
+
+    /// The first error said, in English, with every file an addition left out when it is about
+    /// them: for the command line and agents, which have no list to open.
+    pub fn failure(&self) -> Option<String> {
+        let n = self.notices.iter().find(|n| n.error)?;
+        let mut text = n.english();
+        if [NOT_ADDED, NOT_COPIED].contains(&n.text.as_str()) {
+            for (path, why) in &self.not_added {
+                text.push_str(&format!("\n{}: {why}", path.display()));
+            }
+        }
+        Some(text)
+    }
+
     fn say(&mut self, n: Notice) {
         if self.notices.last() != Some(&n) {
             self.notices.push(n);
@@ -476,6 +503,7 @@ impl Engine {
             }
             Event::Import(r) => {
                 self.import = None;
+                self.set_not_added(Vec::new());
                 if r.found == 0 && !r.stopped && r.failed.is_empty() {
                     self.error("Some files could not be added: {}", "no music files were found there");
                     return;
@@ -483,7 +511,7 @@ impl Engine {
                 let detail = format!("{} / {}", r.copied, r.duplicates);
                 self.notice("Songs added / already there: {}", &detail, false);
                 // Said last, so that it is the one in view.
-                self.not_added = r.failed;
+                self.set_not_added(r.failed);
                 if !self.not_added.is_empty() {
                     self.error(NOT_ADDED, &self.not_added.len().to_string());
                 }
@@ -1215,6 +1243,7 @@ impl Engine {
             let (number, item, play) = (*number, item.clone(), play.clone());
             self.preloaded = None;
             self.count_play();
+            self.passed = 0;
             let next = self.queue.next_position(true);
             if let Some(n) = next {
                 self.queue.go(n);
@@ -1245,6 +1274,7 @@ impl Engine {
         match s.status {
             Status::Ended => {
                 self.count_play();
+                self.passed = 0;
                 self.advance(true);
             }
             Status::Failed => {
@@ -1669,11 +1699,14 @@ impl Engine {
             }
             Command::Info => {
                 let unreadable = self.unreadable.clone();
-                let not_added: Vec<Value> =
-                    self.not_added.iter().map(|(path, why)| json!({ "path": path, "why": why })).collect();
+                let not_added: Vec<Value> = self
+                    .not_added
+                    .iter()
+                    .map(|(path, why)| json!({ "path": path.to_string_lossy(), "why": why }))
+                    .collect();
                 let lib = self.lib_mut()?;
                 return Ok(json!({
-                    "folder": lib.root(), "songs": lib.len(), "playlists": lib.playlists().len(),
+                    "folder": lib.root().to_string_lossy(), "songs": lib.len(), "playlists": lib.playlists().len(),
                     "computers": lib.devices(), "warnings": lib.warnings(), "unreadable": unreadable,
                     "not_added": not_added,
                 }));
@@ -1864,6 +1897,9 @@ impl Engine {
             };
             p.found.store(exported.songs.iter().filter(|s| s.file.is_some()).count(), Ordering::Relaxed);
             let mut t = Taken { exported, places: HashMap::new(), copied: 0, failed: Vec::new() };
+            // Copies that failed, to be tried once more at the end: a file only in the cloud may
+            // have arrived by then.
+            let mut again = Vec::new();
             for s in t.exported.songs.iter().filter(|_| copy) {
                 let Some(file) = &s.file else { continue };
                 if p.stop.load(Ordering::Relaxed) {
@@ -1873,6 +1909,7 @@ impl Engine {
                 }
                 let playable = file.file_name().and_then(|n| n.to_str()).is_some_and(musiccraft_library::is_audio);
                 // Looked at again, since it was found some time ago.
+                let tried = exported::is_local_file(file) && playable;
                 let placed = if !exported::is_local_file(file) {
                     Err("the file is not on this computer".to_owned())
                 } else if playable {
@@ -1881,15 +1918,21 @@ impl Engine {
                     Err("this kind of file cannot be played".to_owned())
                 };
                 match placed {
-                    Ok((to, new)) => {
-                        t.copied += usize::from(new);
-                        if let Some(rel) = musiccraft_library::import::below(&music, &to) {
-                            t.places.insert(s.number, rel);
-                        }
-                    }
+                    Ok(placed) => took(&mut t.copied, &mut t.places, &music, s.number, placed),
+                    Err(e) if tried => again.push((s.number, file.clone(), e)),
                     Err(e) => t.failed.push((file.clone(), e)),
                 }
                 p.read.fetch_add(1, Ordering::Relaxed);
+            }
+            for (number, file, first) in again {
+                if p.stop.load(Ordering::Relaxed) {
+                    t.failed.push((file, first));
+                    continue;
+                }
+                match musiccraft_library::import::place(&music, &file) {
+                    Ok(placed) => took(&mut t.copied, &mut t.places, &music, number, placed),
+                    Err(e) => t.failed.push((file, e)),
+                }
             }
             tx.send(Event::Exported(Box::new(t))).ok();
         })?;
@@ -1940,7 +1983,7 @@ impl Engine {
         let songs = history.len();
         let detail = format!("{songs} / {} / {made}", t.copied);
         self.notice("Library imported. Songs / files copied / playlists: {}", &detail, false);
-        self.not_added = t.failed;
+        self.set_not_added(t.failed);
         if !self.not_added.is_empty() {
             self.error(NOT_COPIED, &self.not_added.len().to_string());
         }
@@ -2176,6 +2219,7 @@ mod tests {
         assert_eq!(e.not_added.len(), 1);
         assert!(e.not_added[0].0.ends_with("rotto.mp3"));
         assert_eq!(e.run(Command::Info).unwrap()["not_added"].as_array().unwrap().len(), 1);
+        assert!(e.failure().unwrap().contains("rotto.mp3"), "the command line is given every file");
         let cut = songs(&mut e, "corto");
         let id = cut[0]["id"].as_str().unwrap().to_owned();
         assert!(e.library().unwrap().track(&id).unwrap().info.cut_short());
@@ -2189,6 +2233,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(said(&e), "{:?}", e.notices);
+        // A later addition with nothing to add lets the earlier list and its notice go.
+        let empty = tempfile::tempdir().unwrap();
+        e.run(Command::Import { paths: vec![empty.path().to_owned()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        assert!(e.not_added.is_empty());
+        assert!(!e.notices.iter().any(|n| n.text == super::NOT_ADDED));
+    }
+
+    /// A file left out from a folder whose name is not valid text is still listed, not a panic.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_text_is_listed() {
+        use std::os::unix::ffi::OsStrExt;
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let odd = outside.path().join(std::ffi::OsStr::from_bytes(b"cartella \xff"));
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(odd.join("rotto.mp3"), b"not music").unwrap();
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.run(Command::Import { paths: vec![outside.path().to_owned()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        let info = e.run(Command::Info).unwrap();
+        assert!(info["not_added"][0]["path"].as_str().unwrap().ends_with("rotto.mp3"));
     }
 
     /// A folder added without copying: its songs are in the library and play from where they are,

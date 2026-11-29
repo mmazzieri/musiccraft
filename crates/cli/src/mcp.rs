@@ -98,8 +98,8 @@ impl LibraryTools {
         self.engine.notices.clear();
         let answer = self.engine.run(command)?;
         self.engine.settle(WAIT);
-        match self.engine.notices.iter().find(|n| n.error) {
-            Some(n) => Err(n.english()),
+        match self.engine.failure() {
+            Some(why) => Err(why),
             None => Ok(answer),
         }
     }
