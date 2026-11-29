@@ -366,7 +366,8 @@ impl Engine {
             && !(p.remote || p.held || p.elsewhere.is_some() || p.number == 0 || s.current != p.number)
         {
             let paused = match s.status {
-                Status::Playing | Status::Loading => Some(false),
+                Status::Playing => Some(false),
+                Status::Loading => Some(s.opens_paused),
                 Status::Paused => Some(true),
                 Status::Stopped | Status::Ended | Status::Failed => None,
             };
@@ -381,6 +382,10 @@ impl Engine {
         self.player.set_output(name.clone());
         self.change_settings(|st| st.output = name);
         self.fallback_said = false;
+        if reload.is_some() {
+            // The song made ready ahead went with the old output.
+            self.preloaded = None;
+        }
         match reload {
             Some((Some(input), _, paused)) => {
                 let n = self.player.load(input, Some(tags::leveling), s.position, paused);

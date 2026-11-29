@@ -69,6 +69,8 @@ pub struct State {
     pub stream_title: String,
     /// The output chosen is not there, so the song plays on the system's default one.
     pub fallback: bool,
+    /// While loading: whether the song waits, paused, once it is open.
+    pub opens_paused: bool,
 }
 
 /// A sound output of this computer.
@@ -162,7 +164,13 @@ impl Player {
         let number = self.number;
         {
             let mut s = lock(&self.state);
-            *s = State { status: Status::Loading, current: number, position: start, ..State::default() };
+            *s = State {
+                status: Status::Loading,
+                current: number,
+                position: start,
+                opens_paused: paused,
+                ..State::default()
+            };
         }
         self.send(Cmd::Load { input, level, number, start, paused });
         number
