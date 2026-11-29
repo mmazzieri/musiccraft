@@ -38,11 +38,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let a = arg.to_string_lossy().into_owned();
-        let mut value = || args.next().map(|v| v.to_string_lossy().into_owned()).ok_or(format!("{a} needs a value"));
+        let mut raw = || args.next().ok_or(format!("{a} needs a value"));
+        let mut value = || raw()?.into_string().map_err(|v| format!("{} is not text", v.to_string_lossy()));
         match a.as_str() {
             "--demo" => options.demo = true,
             "--type-paths" => options.type_paths = true,
-            "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
+            "--screenshot" => options.screenshot = Some(PathBuf::from(raw()?)),
             "--view" => options.view = value()?,
             "--theme" => options.theme = value()?,
             "--language" => options.language = value()?,

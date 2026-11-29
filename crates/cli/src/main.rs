@@ -60,16 +60,23 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<Value, String> {
-    // Read as the system gives them: a file's name need not be text. `open` keeps its files as
-    // they are; every other word is read as text.
-    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let mut args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let offset = if args.first().is_some_and(|a| a == "--library") { 2 } else { 0 };
-    let files: Vec<PathBuf> = raw.iter().skip(offset + 1).map(PathBuf::from).collect();
+    // Read as the system gives them: a file's name need not be text. The library and the files
+    // of `open` are kept as they are; any other word must be text, never a substitute.
+    let mut raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut library = None;
-    if args.first().is_some_and(|a| a == "--library") {
-        library = Some(PathBuf::from(args.get(1).ok_or("--library needs a folder")?));
-        args.drain(..2);
+    if raw.first().is_some_and(|a| a == "--library") {
+        library = Some(PathBuf::from(raw.get(1).ok_or("--library needs a folder")?));
+        raw.drain(..2);
+    }
+    let opens = raw.first().is_some_and(|a| a == "open");
+    let files: Vec<PathBuf> = if opens { raw.iter().skip(1).map(PathBuf::from).collect() } else { Vec::new() };
+    let words = if opens { raw.get(..1).unwrap_or_default() } else { &raw[..] };
+    let mut args: Vec<String> = words
+        .iter()
+        .map(|a| a.clone().into_string().map_err(|a| format!("{} is not text", a.to_string_lossy())))
+        .collect::<Result<_, _>>()?;
+    if opens {
+        args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
     }
     let Some(name) = args.first().cloned() else { return Err(HELP.to_owned()) };
     let rest = args.get(1..).unwrap_or_default().to_vec();
