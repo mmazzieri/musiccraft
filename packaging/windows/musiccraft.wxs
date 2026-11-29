@@ -51,6 +51,33 @@
         <File Id="MusicCraftThirdParty" Source="$(var.BinDir)\THIRD-PARTY-LICENSES.txt" />
         <!-- Win+R "musiccraft". -->
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\musiccraft.exe" Value="[#MusicCraftExe]" Type="string" />
+        <!-- Open With for audio files, without becoming the default: all chosen files go to one start. -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\MusicCraft.Audio" Value="Audio" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\MusicCraft.Audio\DefaultIcon" Value="[#MusicCraftExe],0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\MusicCraft.Audio\shell\open" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\MusicCraft.Audio\shell\open\command" Value="&quot;[#MusicCraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\shell\open" Name="MultiSelectModel" Value="Player" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\shell\open\command" Value="&quot;[#MusicCraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.mp3\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".mp3" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.m4a\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".m4a" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.aac\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".aac" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.flac\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".flac" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.ogg\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".ogg" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.oga\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".oga" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.wav\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".wav" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.aif\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".aif" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.aiff\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".aiff" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.caf\OpenWithProgids" Name="MusicCraft.Audio" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\musiccraft.exe\SupportedTypes" Name=".caf" Value="" Type="string" />
       </Component>
       <Component Id="MusicCraftCli" Directory="INSTALLFOLDER" Guid="D60B3343-8159-48F5-9266-5F5D4B04A9CC">
         <File Id="MusicCraftCliExe" Source="$(var.BinDir)\musiccraft-cli.exe" KeyPath="yes" />

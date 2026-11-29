@@ -202,16 +202,20 @@ impl App {
                 plain.map(|p| (p.id.clone(), p.name.clone())).collect()
             })
             .unwrap_or_default();
-        ui.menu_button(self.lang.t("Add to Playlist"), |ui| {
-            self.pick(ui, self.lang.t("New Playlist…"), None, Action::Open(Dialog::new_playlist(items.to_vec())));
-            if !lists.is_empty() {
-                ui.separator();
-            }
-            for (id, name) in lists {
-                self.pick(ui, &name, None, Action::Run(Command::PlaylistAdd { id, items: items.to_vec() }));
-            }
+        // A file outside the library goes in a playlist once it is in the library.
+        let files = items.iter().any(|i| i.source == Source::File);
+        ui.add_enabled_ui(!files, |ui| {
+            ui.menu_button(self.lang.t("Add to Playlist"), |ui| {
+                self.pick(ui, self.lang.t("New Playlist…"), None, Action::Open(Dialog::new_playlist(items.to_vec())));
+                if !lists.is_empty() {
+                    ui.separator();
+                }
+                for (id, name) in lists {
+                    self.pick(ui, &name, None, Action::Run(Command::PlaylistAdd { id, items: items.to_vec() }));
+                }
+            })
         });
-        if items.iter().any(|i| i.source.key().is_some()) {
+        if files || items.iter().any(|i| i.source.key().is_some()) {
             let add = Command::LibraryAdd { items: items.to_vec() };
             self.pick(ui, self.lang.t("Add to Library"), None, Action::Run(add));
         }

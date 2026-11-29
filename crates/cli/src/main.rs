@@ -32,6 +32,7 @@ Commands
   albums | playlists | stations | services
   add PATH...              copy files or folders into the library
   play WORDS               play what matches, until it ends
+  open FILE...             play audio files, in order, without adding them to the library
   run JSON                 any command of the engine, for example
                            {\"cmd\":\"playlist_new\",\"name\":\"Mix\"}
   demo FOLDER              write a demonstration library
@@ -125,6 +126,18 @@ fn run() -> Result<Value, String> {
                 return Err("nothing in the library matches".to_owned());
             }
             engine.run(Command::Play { items, start: 0 })?;
+            play(&mut engine)
+        }
+        "open" => {
+            let paths = rest.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p))).collect();
+            let answer = engine.run(Command::PlayFiles { paths })?;
+            for left in answer["left_out"].as_array().into_iter().flatten() {
+                eprintln!(
+                    "left out: {} ({})",
+                    left["path"].as_str().unwrap_or_default(),
+                    left["why"].as_str().unwrap_or_default()
+                );
+            }
             play(&mut engine)
         }
         other => Err(format!("{other} is not a command\n\n{HELP}")),

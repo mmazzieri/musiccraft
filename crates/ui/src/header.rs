@@ -529,6 +529,13 @@ impl App {
                     self.cmd(Command::QueueRemove { index: i });
                 }
             });
+            // A file opened from the system joins the library only when asked.
+            if item.source == musiccraft_library::Source::File {
+                ui.separator();
+                if ui.button(self.lang.t("Add to Library")).clicked() {
+                    self.cmd(Command::LibraryAdd { items: vec![item.clone()] });
+                }
+            }
         });
         if buttons > 0.0 {
             let at = Rect::from_min_max(pos2(rect.right() - buttons, rect.top()), rect.max);

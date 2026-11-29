@@ -398,3 +398,9 @@ Shuffle: songs	Ordine casuale: brani
 Shuffle: albums	Ordine casuale: album
 Keep on Top	Sempre in primo piano
 On Top	In primo piano
+These files cannot be played: {}	Questi file non si possono riprodurre: {}
+none of the files can be played	nessuno dei file si può riprodurre
+the file is no longer there	il file non c'è più
+a file outside the library cannot be kept: add it to the library first	un file fuori dalla libreria non si può conservare: prima aggiungilo alla libreria
+a file outside the library cannot go in a playlist	un file fuori dalla libreria non può stare in una playlist
+add files and songs of a service separately	aggiungi separatamente i file e i brani di un servizio

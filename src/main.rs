@@ -22,6 +22,8 @@ const ICON: &[u8] = include_bytes!("../assets/app-icon/window-64.rgba");
 const HELP: &str = "MusicCraft
 
   musiccraft                        open the window
+  musiccraft FILE…                   play these audio files, without adding them to the library;
+                                    a window already open plays them instead
   musiccraft --demo                 open it with a demonstration library
   musiccraft --type-paths           ask for paths in the window, not in the system's file chooser
   musiccraft --screenshot FILE.png  save a picture of the window and end
@@ -50,8 +52,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{HELP}");
                 return Ok(());
             }
-            other => return Err(format!("{other} is not an option of MusicCraft\n\n{HELP}").into()),
+            other if other.starts_with('-') => {
+                return Err(format!("{other} is not an option of MusicCraft\n\n{HELP}").into());
+            }
+            // A file to play: its whole path, since a window already open may be elsewhere.
+            file => options.files.push(std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file))),
         }
+    }
+    if !options.files.is_empty()
+        && !options.demo
+        && options.screenshot.is_none()
+        && musiccraft_ui::hand_over(&options.files)
+    {
+        return Ok(());
     }
     let shot = options.screenshot.is_some();
     let mut viewport = egui::ViewportBuilder::default()

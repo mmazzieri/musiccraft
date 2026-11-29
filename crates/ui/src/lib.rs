@@ -29,3 +29,8 @@ mod views;
 
 pub use app::{App, Options, View};
 pub use software::check_drawing;
+
+/// Hands files to the window already open on this computer; true when it took them.
+pub fn hand_over(files: &[std::path::PathBuf]) -> bool {
+    musiccraft_engine::settings::data_dir().is_some_and(|dir| musiccraft_engine::handoff::hand_over(&dir, files))
+}

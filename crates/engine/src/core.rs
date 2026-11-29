@@ -240,6 +240,10 @@ pub struct Engine {
     outputs: Option<(Instant, Vec<musiccraft_player::Output>)>,
     /// Test libraries read nothing from the credential store.
     use_secrets: bool,
+    /// Takes the files that a second start hands to this window.
+    listener: Option<crate::handoff::Listener>,
+    /// Files were handed to this window: it comes to the front.
+    pub raise: bool,
 }
 
 fn data(v: impl serde::Serialize) -> Value {
@@ -323,6 +327,8 @@ impl Engine {
             fallback_said: false,
             outputs: None,
             use_secrets,
+            listener: None,
+            raise: false,
         };
         if let Some(path) = e.settings.library.clone()
             && let Err(err) = e.open_library(&path)
@@ -330,6 +336,16 @@ impl Engine {
             e.error("The library could not be opened: {}", &err);
         }
         e
+    }
+
+    /// Lets a second start of the program hand its files to this window.
+    pub fn listen_for_files(&mut self) {
+        self.listener = Some(crate::handoff::Listener::new(&self.dir));
+    }
+
+    /// This computer's data folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn error(&mut self, text: &str, detail: &str) {
@@ -479,6 +495,13 @@ impl Engine {
     }
 
     /// Writes unsaved changes at once; for closing.
+    /// The window closes: a later start no longer hands its files here.
+    pub fn stop_listening(&mut self) {
+        if let Some(l) = self.listener.take() {
+            l.close();
+        }
+    }
+
     pub fn save_now(&mut self) {
         self.dirty_since = None;
         if let Some(lib) = &mut self.lib
@@ -693,6 +716,13 @@ impl Engine {
             self.event(e);
         }
         self.follow_playback();
+        let handed = self.listener.as_mut().map(crate::handoff::Listener::take).unwrap_or_default();
+        if !handed.is_empty() {
+            self.raise = true;
+            if let Err(e) = self.run(Command::PlayFiles { paths: handed }) {
+                self.error("{}", &e);
+            }
+        }
         if let Some(s) = &mut self.soloist
             && let Some(why) = s.ended()
         {
@@ -923,6 +953,9 @@ impl Engine {
     /// Puts songs of services in the library. Other items are left as they are. Gives back the
     /// items, with library songs in place of services' ones, and how many songs are new.
     fn keep(&mut self, items: Vec<Item>) -> Result<(Vec<Item>, usize), String> {
+        if items.iter().any(|i| i.source == Source::File) {
+            return Err("a file outside the library cannot be kept: add it to the library first".to_owned());
+        }
         let mut songs = Vec::new();
         for i in &items {
             if let (Some(key), Some(m)) = (i.source.key(), &i.meta) {
@@ -989,6 +1022,7 @@ impl Engine {
             Source::Server { account } => format!("server:{account}:{}", meta.art),
             Source::Spotify => meta.art.clone(),
             Source::Radio => String::new(),
+            Source::File => format!("file:{}", item.id),
         }
     }
 
@@ -1046,6 +1080,7 @@ impl Engine {
             }
             Source::Server { .. } => Some(ArtFrom::Server(server?, meta.art.clone())),
             Source::Spotify if !meta.art.is_empty() => Some(ArtFrom::Web(meta.art.clone())),
+            Source::File => Some(ArtFrom::File(PathBuf::from(&item.id))),
             _ => None,
         })
     }
@@ -1076,6 +1111,13 @@ impl Engine {
             }
             Source::Radio => Ok(Input::Url { url: item.id.clone(), live: true }),
             Source::Spotify => Err("plays on a Spotify device".to_owned()),
+            Source::File => {
+                let path = PathBuf::from(&item.id);
+                if !path.is_file() {
+                    return Err("the file is no longer there".to_owned());
+                }
+                Ok(Input::File(path))
+            }
         }
     }
 
@@ -1546,6 +1588,7 @@ impl Engine {
                 self.queue.set(items, places, start);
                 self.start();
             }
+            Command::PlayFiles { paths } => return self.play_files(paths),
             Command::PlayPause => self.play_pause(),
             Command::Stop => self.stop(),
             Command::Next => {
@@ -1668,6 +1711,14 @@ impl Engine {
                 }
             }
             Command::LibraryAdd { items } => {
+                // Files opened from the system are added as any other file is.
+                let (files, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.source == Source::File);
+                if !files.is_empty() {
+                    if !items.is_empty() {
+                        return Err("add files and songs of a service separately".to_owned());
+                    }
+                    return self.import(&files.into_iter().map(|i| PathBuf::from(i.id)).collect::<Vec<_>>());
+                }
                 let (kept, added) = self.keep(items)?;
                 let ids: Vec<&String> = kept.iter().filter(|i| i.source == Source::Local).map(|i| &i.id).collect();
                 let answer = json!({ "ids": ids, "added": added });
@@ -1749,7 +1800,12 @@ impl Engine {
                 let (items, _) = self.keep(items)?;
                 self.lib_mut()?.add_to_playlist(&id, items).map_err(text)?;
             }
-            Command::PlaylistSet { id, items } => self.lib_mut()?.set_items(&id, items).map_err(text)?,
+            Command::PlaylistSet { id, items } => {
+                if items.iter().any(|i| i.source == Source::File) {
+                    return Err("a file outside the library cannot go in a playlist".to_owned());
+                }
+                self.lib_mut()?.set_items(&id, items).map_err(text)?;
+            }
             Command::PlaylistImport { path } => return self.import_playlist(&path),
             Command::PlaylistExport { id, path } => return self.export_playlist(&id, &path),
             Command::StationAdd { name, url, detail } => {
@@ -1923,6 +1979,60 @@ impl Engine {
             None => Ok(Value::Null),
             Some(first) => Err(format!("{} / {}: {first}", failed.len(), ids.len())),
         }
+    }
+
+    /// Plays files from the system, in their order, as `Command::PlayFiles` says.
+    fn play_files(&mut self, paths: Vec<PathBuf>) -> Result<Value, String> {
+        let mut items = Vec::new();
+        let mut left_out = Vec::new();
+        let in_library: HashMap<PathBuf, String> = match &self.lib {
+            Some(lib) if !paths.is_empty() => {
+                lib.tracks().filter_map(|t| Some((lib.file(&t.id)?.canonicalize().ok()?, t.id.clone()))).collect()
+            }
+            _ => HashMap::new(),
+        };
+        for path in paths.into_iter().take(crate::handoff::MAX_FILES) {
+            match playable(&path) {
+                Ok(()) => {}
+                Err(why) => {
+                    left_out.push(json!({ "path": path, "why": why }));
+                    continue;
+                }
+            }
+            let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if let Some(id) = in_library.get(&real) {
+                items.push(Item::local(id));
+                continue;
+            }
+            let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let info = tags::read(&real, &name).unwrap_or_else(|_| tags::from_path(&name));
+            let meta = Meta {
+                title: info.title,
+                artist: info.artist,
+                album: info.album,
+                duration_ms: info.duration_ms,
+                year: info.year,
+                track: info.track,
+                ..Meta::default()
+            };
+            items.push(Item { source: Source::File, id: real.to_string_lossy().into_owned(), meta: Some(meta) });
+        }
+        let playing = items.len();
+        if !left_out.is_empty() {
+            let names: Vec<String> = left_out
+                .iter()
+                .filter_map(|l| l["path"].as_str())
+                .map(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                .collect();
+            self.error("These files cannot be played: {}", &names.join(", "));
+        }
+        if items.is_empty() {
+            return Err("none of the files can be played".to_owned());
+        }
+        let places = self.places(&items);
+        self.queue.set(items, places, 0);
+        self.start();
+        Ok(json!({ "playing": playing, "left_out": left_out }))
     }
 
     fn import(&mut self, paths: &[PathBuf]) -> Result<Value, String> {
@@ -2265,6 +2375,36 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Whether a file given by the system is one that can play: it is there, it has the name of an
+/// audio file and its first bytes are those of one.
+fn playable(path: &Path) -> Result<(), &'static str> {
+    use std::io::Read;
+    if !path.is_file() {
+        return Err("not found");
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !musiccraft_library::is_audio(&name) {
+        return Err("not an audio file");
+    }
+    let mut head = [0u8; 12];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).map_err(|_| "cannot be read")?;
+    if sounds_like_audio(head.get(..n).unwrap_or_default()) { Ok(()) } else { Err("not an audio file") }
+}
+
+/// The first bytes of the audio formats the player reads.
+fn sounds_like_audio(head: &[u8]) -> bool {
+    let at = |i: usize, tag: &[u8]| head.get(i..i + tag.len()) == Some(tag);
+    let mpeg_frame = matches!(head, [0xFF, b, ..] if b & 0xE0 == 0xE0);
+    at(0, b"ID3")
+        || mpeg_frame
+        || at(0, b"fLaC")
+        || at(0, b"OggS")
+        || (at(0, b"RIFF") && at(8, b"WAVE"))
+        || (at(0, b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")))
+        || at(0, b"caff")
+        || at(4, b"ftyp")
+}
+
 /// The next way of shuffling, for a button that goes through them.
 pub fn next_shuffle(m: ShuffleMode) -> ShuffleMode {
     match m {
@@ -2290,11 +2430,55 @@ mod tests {
     use musiccraft_library::query::Sort;
     use musiccraft_library::{Item, Meta, Source};
     use musiccraft_services::subsonic::Server;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     fn songs(e: &mut Engine, search: &str) -> Vec<serde_json::Value> {
         let c = Command::Songs { search: search.into(), sort: Sort::Title, descending: false, limit: 0 };
         e.run(c).unwrap().as_array().unwrap().clone()
+    }
+
+    /// Files from the system play in their order without joining the library; a song of the
+    /// library plays as that song; missing, foreign and false audio files are left out and named;
+    /// a file joins a playlist only once it is in the library.
+    #[test]
+    fn files_from_the_system_play_without_joining_the_library() {
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let inside = outside.path().join("inside");
+        crate::demo::write_album(&inside, 0, 1, 1).unwrap();
+        let loose = outside.path().join("loose");
+        crate::demo::write_album(&loose, 1, 2, 1).unwrap();
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.run(Command::Import { paths: vec![inside.clone()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        let library = e.library().unwrap();
+        let song = library.tracks().next().unwrap().id.clone();
+        let in_library = library.file(&song).unwrap();
+        let before = library.tracks().count();
+        let mut wavs: Vec<PathBuf> = std::fs::read_dir(&loose).unwrap().map(|f| f.unwrap().path()).collect();
+        wavs.sort();
+        let fake = outside.path().join("fake.mp3");
+        std::fs::write(&fake, b"<html>not music</html>").unwrap();
+        let text = outside.path().join("notes.txt");
+        std::fs::write(&text, b"hello").unwrap();
+        let paths =
+            vec![wavs[1].clone(), fake.clone(), in_library, outside.path().join("gone.flac"), text, wavs[0].clone()];
+        let answer = e.run(Command::PlayFiles { paths }).unwrap();
+        assert_eq!(answer["playing"], 3);
+        assert_eq!(answer["left_out"].as_array().unwrap().len(), 3);
+        let queue = e.queue.items().to_vec();
+        assert_eq!(queue[1], Item::local(&song));
+        let files: Vec<PathBuf> = [&queue[0], &queue[2]].iter().map(|i| PathBuf::from(&i.id)).collect();
+        assert!(queue[0].source == Source::File && queue[2].source == Source::File);
+        assert_eq!(files, [wavs[1].canonicalize().unwrap(), wavs[0].canonicalize().unwrap()]);
+        assert!(!queue[0].meta.as_ref().unwrap().title.is_empty());
+        assert_eq!(e.library().unwrap().tracks().count(), before);
+        assert!(e.run(Command::PlaylistNew { name: "No".into(), items: vec![queue[0].clone()] }).is_err());
+        assert!(e.run(Command::PlayFiles { paths: vec![fake] }).is_err());
+        e.run(Command::LibraryAdd { items: vec![queue[0].clone()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        assert_eq!(e.library().unwrap().tracks().count(), before + 1);
     }
 
     /// Shuffling by albums groups real songs by their tags, each album in its track order; turning
