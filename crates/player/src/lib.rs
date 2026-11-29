@@ -67,6 +67,38 @@ pub struct State {
     pub error: String,
     /// The song a radio station says it is playing.
     pub stream_title: String,
+    /// The output chosen is not there, so the song plays on the system's default one.
+    pub fallback: bool,
+}
+
+/// A sound output of this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The name the system gives it, which is also how it is chosen.
+    pub name: String,
+    /// The system's default output.
+    pub default: bool,
+}
+
+/// The outputs songs can play on, each name once, in the system's order.
+pub fn outputs() -> Vec<Output> {
+    use rodio::DeviceTrait;
+    use rodio::cpal::traits::HostTrait;
+    let host = rodio::cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.description().ok()).map(|d| d.name().to_owned());
+    let mut out: Vec<Output> = Vec::new();
+    for d in host.output_devices().into_iter().flatten() {
+        let Ok(desc) = d.description() else { continue };
+        if desc.driver() == Some("null") || out.iter().any(|o| o.name == desc.name()) {
+            continue;
+        }
+        out.push(Output { name: desc.name().to_owned(), default: default.as_deref() == Some(desc.name()) });
+        // A system cannot have more outputs than anyone could choose from.
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
 }
 
 enum Cmd {
@@ -78,6 +110,7 @@ enum Cmd {
     Seek(Duration),
     Volume(f32),
     Stop,
+    Output(Option<String>),
 }
 
 /// A handle to the playback thread.
@@ -168,6 +201,13 @@ impl Player {
         self.send(Cmd::Stop);
     }
 
+    /// Plays on the output of that name from the next song on; `None` follows the system's
+    /// default. An output that is not there gives way to the default, and is tried again at each
+    /// song until it is back.
+    pub fn set_output(&self, name: Option<String>) {
+        self.send(Cmd::Output(name));
+    }
+
     pub fn state(&self) -> State {
         lock(&self.state).clone()
     }
@@ -227,6 +267,10 @@ struct Thread {
     heard: Arc<AtomicBool>,
     cancel: stream::Cancel,
     even: Arc<AtomicBool>,
+    /// The output chosen; `None` for the system's default.
+    output: Option<String>,
+    /// The open device is the default one, standing in for the output chosen.
+    standing_in: bool,
 }
 
 impl Thread {
@@ -245,6 +289,8 @@ impl Thread {
             title: Arc::default(),
             heard: Arc::new(AtomicBool::new(true)),
             cancel: stream::Cancel::default(),
+            output: None,
+            standing_in: false,
         }
     }
 
@@ -289,6 +335,10 @@ impl Thread {
         match cmd {
             Cmd::Load { input, level, number, start, paused } => {
                 self.drop_player();
+                // The output chosen may be back.
+                if self.standing_in {
+                    self.device = None;
+                }
                 self.current = number;
                 self.begin(
                     input,
@@ -355,6 +405,16 @@ impl Thread {
                     p.set_volume(v * v);
                 }
             }
+            Cmd::Output(name) => {
+                if name != self.output {
+                    self.output = name;
+                    // Opened again at the next song; what plays now stops, and the engine starts
+                    // it again where it was.
+                    self.drop_player();
+                    self.device = None;
+                    self.health = health::Health::default();
+                }
+            }
             Cmd::Stop => {
                 self.drop_player();
                 let mut s = lock(&self.state);
@@ -381,11 +441,13 @@ impl Thread {
     fn play(&mut self, opened: Opened, cancel: stream::Cancel, o: &Opening) -> Result<(), String> {
         let (start, paused) = (o.start, o.paused);
         if self.device.is_none() {
-            let (mut device, health) = open_device()?;
+            let (mut device, health, standing_in) = open_device(self.output.as_deref())?;
             device.log_on_drop(false);
             self.device = Some(device);
             self.health = health;
+            self.standing_in = standing_in;
         }
+        lock(&self.state).fallback = self.standing_in;
         let Some(device) = &self.device else { return Err("no sound device".to_owned()) };
         let player = rodio::Player::connect_new(device.mixer());
         player.pause();
@@ -470,24 +532,34 @@ impl Thread {
     }
 }
 
-/// The default output device, or else another one that works, with our own error callback.
-/// Each try has a count of its own, so that what a failed try reported is not held against the
-/// device that opens.
-fn open_device() -> Result<(rodio::stream::MixerDeviceSink, health::Health), String> {
+/// The output chosen by name, else the default output device, or else another one that works,
+/// with our own error callback; and whether the output chosen was not there. Each try has a count
+/// of its own, so that what a failed try reported is not held against the device that opens.
+fn open_device(wanted: Option<&str>) -> Result<(rodio::stream::MixerDeviceSink, health::Health, bool), String> {
     use rodio::DeviceTrait;
     use rodio::cpal::traits::HostTrait;
     let attempt = |builder: rodio::stream::DeviceSinkBuilder| {
         let health = health::Health::default();
         builder.with_error_callback(health.callback()).open_sink_or_fallback().map(|sink| (sink, health))
     };
+    if let Some(name) = wanted {
+        let devices = rodio::cpal::default_host().output_devices().map_err(|e| e.to_string())?;
+        let chosen = devices.into_iter().find(|d| d.description().is_ok_and(|desc| desc.name() == name));
+        if let Some((sink, health)) =
+            chosen.and_then(|d| rodio::stream::DeviceSinkBuilder::from_device(d).and_then(attempt).ok())
+        {
+            return Ok((sink, health, false));
+        }
+    }
     let first = rodio::stream::DeviceSinkBuilder::from_default_device().and_then(attempt);
-    first.or_else(|original| {
+    let (sink, health) = first.or_else(|original| {
         let devices = rodio::cpal::default_host().output_devices().map_err(|_| original.to_string())?;
         devices
             .filter(|d| d.description().is_ok_and(|desc| desc.driver().is_some_and(|driver| driver != "null")))
             .find_map(|d| rodio::stream::DeviceSinkBuilder::from_device(d).and_then(attempt).ok())
             .ok_or_else(|| original.to_string())
-    })
+    })?;
+    Ok((sink, health, wanted.is_some()))
 }
 
 /// Opens a song, turning a decoder that panics on a strange file (one that says its sample rate

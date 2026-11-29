@@ -124,6 +124,28 @@ impl App {
                 }
                 let mode = next_repeat(self.engine.queue.repeat);
                 self.pick(ui, self.lang.t("Change Repeat"), None, Action::Run(Command::Repeat { mode }));
+                ui.separator();
+                ui.menu_button(self.lang.t("Output"), |ui| {
+                    let chosen = self.engine.settings.output.clone();
+                    if ui.radio(chosen.is_none(), self.lang.t("System Default")).clicked() {
+                        self.cmd(Command::Output { name: None });
+                        ui.close();
+                    }
+                    let outputs = self.engine.outputs().to_vec();
+                    for o in &outputs {
+                        if ui.radio(chosen.as_deref() == Some(o.name.as_str()), &o.name).clicked() {
+                            self.cmd(Command::Output { name: Some(o.name.clone()) });
+                            ui.close();
+                        }
+                    }
+                    // A chosen output that is not connected stays in the list, so that it can be seen.
+                    if let Some(name) = chosen.filter(|n| !outputs.iter().any(|o| &o.name == n)) {
+                        let gone = self.lang.f("{} (not connected)", &name);
+                        if ui.radio(true, gone).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.menu_button(self.lang.t("Account"), |ui| {
                 self.pick(ui, self.lang.t("Streaming Accounts"), None, Action::Show(View::Services));

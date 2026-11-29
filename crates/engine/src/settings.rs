@@ -54,6 +54,9 @@ pub struct Settings {
     /// Folders whose songs are in the library without being copied: they play from there, on this
     /// computer only.
     pub folders: Vec<PathBuf>,
+    /// The sound output songs play on, by its name; nothing follows the system's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 impl Default for Settings {
@@ -74,6 +77,7 @@ impl Default for Settings {
             even_volume: false,
             active_service: String::new(),
             folders: Vec::new(),
+            output: None,
         }
     }
 }

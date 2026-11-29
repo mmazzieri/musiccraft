@@ -49,6 +49,14 @@ pub enum Command {
     EvenVolume {
         on: bool,
     },
+    /// The sound outputs of this computer, with the system's default and the one chosen.
+    Outputs,
+    /// Plays on the output of that name, on this computer; none follows the system's default.
+    /// An output that is not connected gives way to the default until it is back.
+    Output {
+        #[serde(default)]
+        name: Option<String>,
+    },
     Repeat {
         mode: Repeat,
     },
