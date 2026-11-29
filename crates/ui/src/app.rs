@@ -378,8 +378,9 @@ impl App {
                 Action::FocusSearch => self.focus_search = true,
                 Action::Compact(on) => {
                     self.compact = on;
-                    let size = if on { egui::vec2(560.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
-                    let min = if on { egui::vec2(480.0, 100.0) } else { egui::vec2(760.0, 480.0) };
+                    let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
+                    // Wide enough for the On Top check box beside a usable position bar.
+                    let min = if on { egui::vec2(600.0, 100.0) } else { egui::vec2(760.0, 480.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }

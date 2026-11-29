@@ -169,7 +169,9 @@ impl App {
         let right = Rect::from_min_max(pos2(rect.right() - w, rect.top()), rect.max);
         cell_text(ui, left, &time(shown), t.weak, true, 12.0);
         cell_text(ui, right, &format!("-{}", time(duration.saturating_sub(shown))), t.weak, false, 12.0);
-        let bar = Rect::from_min_max(pos2(left.right() + 2.0, rect.top()), pos2(right.left() - 2.0, rect.bottom()));
+        // Never reversed, however narrow the window.
+        let end = (right.left() - 2.0).max(left.right() + 2.0);
+        let bar = Rect::from_min_max(pos2(left.right() + 2.0, rect.top()), pos2(end, rect.bottom()));
         let r = ui.interact(bar, ui.scope_id().with("seek"), Sense::click_and_drag());
         let label = self.lang.t("Position in the song");
         let spoken = self.lang.f2("{} of {}", time(shown), time(duration));
