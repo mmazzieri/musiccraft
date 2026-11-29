@@ -98,7 +98,13 @@ impl LibraryTools {
         args.insert("cmd".to_owned(), json!(name));
         let command: Command = serde_json::from_value(Value::Object(args)).map_err(|e| e.to_string())?;
         self.engine.notices.clear();
-        let answer = self.engine.run(command)?;
+        let mut answer = self.engine.run(command)?;
+        if name == "outputs" {
+            // This server keeps its own settings: what the player chose is not known here.
+            answer = json!({ "outputs": answer["outputs"].as_array().map(|list| {
+                list.iter().map(|o| json!({ "name": o["name"], "default": o["default"] })).collect::<Vec<_>>()
+            }).unwrap_or_default() });
+        }
         self.engine.settle(WAIT);
         match self.engine.failure() {
             Some(why) => Err(why),
@@ -148,7 +154,7 @@ impl Tools for LibraryTools {
             tool(
                 "outputs",
                 "List sound outputs",
-                "The sound outputs of this computer, which one the system plays on and which one is chosen.",
+                "The sound outputs of this computer and which one the system plays on.",
                 none(),
                 read,
             ),
@@ -322,6 +328,17 @@ mod tests {
         refused(&mut t, "playlist_export", json!({"id": list, "path": p.dir("in").join("mix.m3u8")}));
         refused(&mut t, "playlist_export", json!({"id": list, "path": p.dir("write").join("../out/mix.m3u8")}));
         ok(&mut t, "playlist_delete", json!({"id": list}));
+    }
+
+    #[test]
+    fn outputs_are_listed_without_a_choice_this_server_cannot_know() {
+        let p = Place::new();
+        let mut t = p.open().unwrap();
+        let answer = ok(&mut t, "outputs", json!({}));
+        assert!(answer.get("chosen").is_none());
+        for o in answer["outputs"].as_array().unwrap() {
+            assert!(o.get("chosen").is_none());
+        }
     }
 
     #[test]
