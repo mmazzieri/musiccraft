@@ -6,7 +6,7 @@ use crate::command::{Command, TagEdit};
 use crate::exported::{self, Exported};
 use crate::matching::Account;
 use crate::pages::{Page, PageState, Pages, Via};
-use crate::queue::{Queue, Repeat};
+use crate::queue::{Place, Queue, Repeat, ShuffleMode};
 use crate::remote::{self, Remote};
 use crate::service::{SITES, Service};
 use crate::settings::{ServerAccount, Settings, device_name};
@@ -280,7 +280,7 @@ impl Engine {
         player.set_output(settings.output.clone());
         let mut e = Engine {
             dir: dir.to_owned(),
-            queue: Queue::new(settings.shuffle, settings.repeat),
+            queue: Queue::new(settings.shuffle_mode(), settings.repeat),
             settings,
             lib: None,
             player,
@@ -1212,9 +1212,39 @@ impl Engine {
         }
     }
 
+    /// Where each item belongs, for shuffling by albums.
+    fn places(&self, items: &[Item]) -> Vec<Place> {
+        items.iter().map(|item| self.place(item)).collect()
+    }
+
+    fn place(&self, item: &Item) -> Place {
+        if let (Source::Local, Some(lib)) = (&item.source, &self.lib) {
+            return match lib.track(&item.id) {
+                Some(t) if !t.info.album.trim().is_empty() => {
+                    Place { album: t.album_key(), disc: t.info.disc, track: t.info.track }
+                }
+                _ => Place::default(),
+            };
+        }
+        match &item.meta {
+            Some(m) if !m.album.trim().is_empty() => Place {
+                album: format!(
+                    "{}\u{1f}{}\u{1f}{}",
+                    item.source.key().unwrap_or_default(),
+                    m.artist.to_lowercase(),
+                    m.album.to_lowercase()
+                ),
+                disc: 0,
+                track: m.track,
+            },
+            _ => Place::default(),
+        }
+    }
+
     /// Fills the queue and shows its current song, paused, without opening it.
     pub fn hold(&mut self, items: Vec<Item>, start: usize) {
-        self.queue.set(items, start);
+        let places = self.places(&items);
+        self.queue.set(items, places, start);
         if let Some(item) = self.queue.current().cloned() {
             let meta = self.meta(&item);
             let play = item.clone();
@@ -1512,7 +1542,8 @@ impl Engine {
         let done = Ok(Value::Null);
         match command {
             Command::Play { items, start } => {
-                self.queue.set(items, start);
+                let places = self.places(&items);
+                self.queue.set(items, places, start);
                 self.start();
             }
             Command::PlayPause => self.play_pause(),
@@ -1551,8 +1582,18 @@ impl Engine {
                 self.change_settings(|s| s.volume = percent);
             }
             Command::Shuffle { on } => {
-                self.queue.set_shuffle(on);
-                self.change_settings(|s| s.shuffle = on);
+                let mode = match (on, self.queue.mode()) {
+                    (false, _) => ShuffleMode::Off,
+                    (true, ShuffleMode::Off) if self.settings.shuffle_albums => ShuffleMode::Albums,
+                    (true, ShuffleMode::Off) => ShuffleMode::Songs,
+                    (true, chosen) => chosen,
+                };
+                self.queue.set_mode(mode);
+                self.change_settings(|s| s.set_shuffle_mode(mode));
+            }
+            Command::ShuffleBy { mode } => {
+                self.queue.set_mode(mode);
+                self.change_settings(|s| s.set_shuffle_mode(mode));
             }
             Command::EvenVolume { on } => {
                 self.player.set_even(on);
@@ -1572,8 +1613,14 @@ impl Engine {
                 self.queue.repeat = mode;
                 self.change_settings(|s| s.repeat = mode);
             }
-            Command::QueueNext { items } => self.queue.insert_next(items),
-            Command::QueueAdd { items } => self.queue.append(items),
+            Command::QueueNext { items } => {
+                let places = self.places(&items);
+                self.queue.insert_next(items, places);
+            }
+            Command::QueueAdd { items } => {
+                let places = self.places(&items);
+                self.queue.append(items, places);
+            }
             Command::QueueRemove { index } => self.queue.remove(index),
             Command::QueueShift { index, later } => self.queue.shift(index, later),
             Command::QueueGo { index } => {
@@ -2218,6 +2265,15 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The next way of shuffling, for a button that goes through them.
+pub fn next_shuffle(m: ShuffleMode) -> ShuffleMode {
+    match m {
+        ShuffleMode::Off => ShuffleMode::Songs,
+        ShuffleMode::Songs => ShuffleMode::Albums,
+        ShuffleMode::Albums => ShuffleMode::Off,
+    }
+}
+
 /// The next way of repeating.
 pub fn next_repeat(r: Repeat) -> Repeat {
     match r {
@@ -2239,6 +2295,51 @@ mod tests {
     fn songs(e: &mut Engine, search: &str) -> Vec<serde_json::Value> {
         let c = Command::Songs { search: search.into(), sort: Sort::Title, descending: false, limit: 0 };
         e.run(c).unwrap().as_array().unwrap().clone()
+    }
+
+    /// Shuffling by albums groups real songs by their tags, each album in its track order; turning
+    /// shuffle off and on again brings albums back, and settings of older versions shuffle by songs.
+    #[test]
+    fn shuffle_by_albums_follows_the_tags() {
+        use crate::queue::ShuffleMode;
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for album in 0..3 {
+            crate::demo::write_album(&outside.path().join(album.to_string()), album, 3, 1).unwrap();
+        }
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.run(Command::Import { paths: vec![outside.path().to_owned()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        let items: Vec<Item> = songs(&mut e, "").iter().map(|s| Item::local(s["id"].as_str().unwrap())).collect();
+        assert_eq!(items.len(), 9);
+        e.run(Command::ShuffleBy { mode: ShuffleMode::Albums }).unwrap();
+        e.hold(items, 4);
+        let lib = e.library().unwrap();
+        let order: Vec<(String, u32)> = e
+            .queue
+            .items()
+            .iter()
+            .map(|i| lib.track(&i.id).map(|t| (t.info.album.clone(), t.info.track)).unwrap())
+            .collect();
+        // The chosen song first, then the rest of its album, then whole albums, then the songs of
+        // its album that came before it.
+        let (first, rest) = order.split_at(1);
+        let after = rest.iter().take_while(|(a, _)| *a == first[0].0).count();
+        let before = rest.iter().rev().take_while(|(a, _)| *a == first[0].0).count();
+        assert_eq!((after, before), (3 - first[0].1 as usize, first[0].1 as usize - 1));
+        let runs: Vec<&[(String, u32)]> = rest[after..rest.len() - before].chunk_by(|a, b| a.0 == b.0).collect();
+        let mut albums: Vec<&String> = runs.iter().map(|r| &r[0].0).collect();
+        albums.sort();
+        albums.dedup();
+        assert_eq!(albums.len(), runs.len());
+        assert!(runs.iter().all(|r| r.windows(2).all(|w| w[0].1 < w[1].1)));
+        e.run(Command::Shuffle { on: false }).unwrap();
+        assert_eq!(e.queue.mode(), ShuffleMode::Off);
+        e.run(Command::Shuffle { on: true }).unwrap();
+        assert_eq!(e.queue.mode(), ShuffleMode::Albums);
+        assert_eq!(e.settings.shuffle_mode(), ShuffleMode::Albums);
+        let old: crate::settings::Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+        assert_eq!(old.shuffle_mode(), ShuffleMode::Songs);
     }
 
     /// Lyrics go into the file, another computer reads them from there, and a song without a file

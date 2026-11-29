@@ -27,7 +27,7 @@ pub mod settings;
 
 pub use command::Command;
 pub use core::{Engine, Now, NowStatus};
-pub use queue::{Queue, Repeat};
+pub use queue::{Place, Queue, Repeat, ShuffleMode};
 pub use service::{Service, Site};
 pub use settings::{ServerAccount, Settings, Theme};
 

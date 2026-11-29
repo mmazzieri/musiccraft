@@ -1,7 +1,7 @@
 //! What belongs to this computer only: where the library is, accounts, volume and looks.
 //! Passwords and tokens are not here but in the credential store.
 
-use crate::queue::Repeat;
+use crate::queue::{Repeat, ShuffleMode};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -41,6 +41,11 @@ pub struct Settings {
     /// 0 to 100.
     pub volume: u8,
     pub shuffle: bool,
+    /// Shuffling goes by albums. Kept apart from `shuffle`, so that older versions still read the
+    /// file (and shuffle by songs), and so that turning shuffle on again brings back the way
+    /// chosen last.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle_albums: bool,
     pub repeat: Repeat,
     pub servers: Vec<ServerAccount>,
     pub spotify_client_id: String,
@@ -59,6 +64,23 @@ pub struct Settings {
     pub output: Option<String>,
 }
 
+impl Settings {
+    pub fn shuffle_mode(&self) -> ShuffleMode {
+        match (self.shuffle, self.shuffle_albums) {
+            (false, _) => ShuffleMode::Off,
+            (true, false) => ShuffleMode::Songs,
+            (true, true) => ShuffleMode::Albums,
+        }
+    }
+
+    pub fn set_shuffle_mode(&mut self, mode: ShuffleMode) {
+        self.shuffle = mode != ShuffleMode::Off;
+        if self.shuffle {
+            self.shuffle_albums = mode == ShuffleMode::Albums;
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -68,6 +90,7 @@ impl Default for Settings {
             theme: Theme::System,
             volume: 70,
             shuffle: false,
+            shuffle_albums: false,
             repeat: Repeat::Off,
             servers: Vec::new(),
             spotify_client_id: String::new(),

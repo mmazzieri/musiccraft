@@ -4,7 +4,7 @@ use crate::app::{Action, App, View};
 use crate::dialogs::Dialog;
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use musiccraft_engine::core::next_repeat;
-use musiccraft_engine::{Command, NowStatus};
+use musiccraft_engine::{Command, NowStatus, ShuffleMode};
 use musiccraft_library::{Item, Source};
 
 fn keys(ui: &Ui, m: Modifiers, k: Key) -> String {
@@ -114,10 +114,19 @@ impl App {
                     Action::Run(Command::Volume { percent: v.saturating_sub(5) }),
                 );
                 ui.separator();
-                let mut on = self.engine.queue.shuffle();
-                if ui.checkbox(&mut on, self.lang.t("Shuffle")).clicked() {
-                    self.cmd(Command::Shuffle { on });
-                }
+                ui.menu_button(self.lang.t("Shuffle"), |ui| {
+                    let mode = self.engine.queue.mode();
+                    for (m, name) in [
+                        (ShuffleMode::Off, "In Order"),
+                        (ShuffleMode::Songs, "Shuffle Songs"),
+                        (ShuffleMode::Albums, "Shuffle Albums"),
+                    ] {
+                        if ui.radio(mode == m, self.lang.t(name)).clicked() {
+                            self.cmd(Command::ShuffleBy { mode: m });
+                            ui.close();
+                        }
+                    }
+                });
                 let mut even = self.engine.settings.even_volume;
                 if ui.checkbox(&mut even, self.lang.t("Even Volume")).clicked() {
                     self.cmd(Command::EvenVolume { on: even });
