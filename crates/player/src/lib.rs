@@ -14,6 +14,7 @@
 )]
 
 mod health;
+mod heard;
 mod level;
 pub mod stream;
 
@@ -25,6 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+/// The error of a file that opened but gave no sound at all.
+pub const NO_SOUND: &str = "no sound could be read from the file";
+
+/// The error of a file whose decoder gave up on it.
+pub const CANNOT_DECODE: &str = "the file cannot be decoded";
 
 /// What to play.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +178,8 @@ type Boxed = Box<dyn Source + Send>;
 struct Opened {
     source: Boxed,
     title: Arc<Mutex<String>>,
+    /// Set at the song's first sample.
+    heard: Arc<AtomicBool>,
 }
 
 impl Opened {
@@ -180,7 +189,7 @@ impl Opened {
             (Input::File(path), Some(read)) => read(path).unwrap_or(1.0),
             _ => return self,
         };
-        Opened { source: Box::new(level::Leveled::new(self.source, gain, even)), title: self.title }
+        Opened { source: Box::new(level::Leveled::new(self.source, gain, even)), ..self }
     }
 }
 
@@ -194,6 +203,14 @@ struct Opening {
     next: bool,
 }
 
+/// The song prepared to follow the current one.
+struct Next {
+    number: u64,
+    title: Arc<Mutex<String>>,
+    cancel: stream::Cancel,
+    heard: Arc<AtomicBool>,
+}
+
 struct Thread {
     state: Arc<Mutex<State>>,
     tx: Sender<Cmd>,
@@ -204,8 +221,10 @@ struct Thread {
     player: Option<rodio::Player>,
     volume: f32,
     current: u64,
-    next: Option<(u64, Arc<Mutex<String>>, stream::Cancel)>,
+    next: Option<Next>,
     title: Arc<Mutex<String>>,
+    /// Whether the current song gave any sound.
+    heard: Arc<AtomicBool>,
     cancel: stream::Cancel,
     even: Arc<AtomicBool>,
 }
@@ -224,6 +243,7 @@ impl Thread {
             current: 0,
             next: None,
             title: Arc::default(),
+            heard: Arc::new(AtomicBool::new(true)),
             cancel: stream::Cancel::default(),
         }
     }
@@ -257,8 +277,8 @@ impl Thread {
         if let Some(o) = self.opening.take() {
             o.cancel.cancel();
         }
-        if let Some((_, _, cancel)) = self.next.take() {
-            cancel.cancel();
+        if let Some(n) = self.next.take() {
+            n.cancel.cancel();
         }
         if let Some(p) = self.player.take() {
             p.stop();
@@ -296,7 +316,7 @@ impl Thread {
                     Ok(opened) if o.next => {
                         if let Some(p) = &self.player {
                             p.append(opened.source);
-                            self.next = Some((number, opened.title, cancel));
+                            self.next = Some(Next { number, title: opened.title, cancel, heard: opened.heard });
                         }
                     }
                     Ok(opened) => {
@@ -348,7 +368,7 @@ impl Thread {
         let (tx, cancel, number, even) = (self.tx.clone(), o.cancel.clone(), o.number, self.even.clone());
         self.opening = Some(o);
         let spawned = std::thread::Builder::new().name("open".to_owned()).spawn(move || {
-            let result = open(&input, &cancel).map(|o| o.leveled(&input, level, even));
+            let result = open_safely(&input, &cancel).map(|o| o.leveled(&input, level, even));
             // The audio thread ends only with the program.
             tx.send(Cmd::Opened { number, cancel, result }).ok();
         });
@@ -371,6 +391,8 @@ impl Thread {
         player.pause();
         player.set_volume(self.volume * self.volume);
         player.append(opened.source);
+        // A song started part way through may have nothing left to give.
+        self.heard = if start.is_zero() { opened.heard } else { Arc::new(AtomicBool::new(true)) };
         if !start.is_zero() {
             player.play();
             // A stream that cannot seek starts from its beginning.
@@ -393,16 +415,17 @@ impl Thread {
             self.lose_device();
         }
         let Some(p) = &self.player else { return };
-        if let Some((number, title, cancel)) = self.next.take() {
+        if let Some(n) = self.next.take() {
             if p.len() <= 1 {
-                self.current = number;
-                self.title = title;
-                self.cancel = cancel;
+                self.current = n.number;
+                self.title = n.title;
+                self.cancel = n.cancel;
+                self.heard = n.heard;
                 let mut s = lock(&self.state);
-                s.current = number;
+                s.current = n.number;
                 s.stream_title.clear();
             } else {
-                self.next = Some((number, title, cancel));
+                self.next = Some(n);
             }
         }
         let mut s = lock(&self.state);
@@ -415,7 +438,12 @@ impl Thread {
             s.stream_title.clone_from(&title);
         }
         if p.empty() && s.status == Status::Playing {
-            s.status = Status::Ended;
+            if self.heard.load(Ordering::Relaxed) {
+                s.status = Status::Ended;
+            } else {
+                s.status = Status::Failed;
+                NO_SOUND.clone_into(&mut s.error);
+            }
         }
     }
 }
@@ -462,6 +490,15 @@ fn open_device() -> Result<(rodio::stream::MixerDeviceSink, health::Health), Str
     })
 }
 
+/// Opens a song, turning a decoder that panics on a strange file (one that says its sample rate
+/// is 0, for instance) into an error, so that the song is reported instead of loading forever.
+fn open_safely(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(input, cancel))).unwrap_or_else(|_| {
+        cancel.cancel();
+        Err(CANNOT_DECODE.to_owned())
+    })
+}
+
 fn open(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
     match input {
         Input::File(path) => {
@@ -476,7 +513,8 @@ fn open(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
                 b = b.with_hint(&ext.to_ascii_lowercase());
             }
             let source = b.build().map_err(|e| e.to_string())?;
-            Ok(Opened { source: Box::new(source), title: Arc::default() })
+            let heard = Arc::new(AtomicBool::new(false));
+            Ok(Opened { source: Box::new(heard::Heard::new(source, heard.clone())), title: Arc::default(), heard })
         }
         Input::Url { url, live } => {
             let s = stream::open(url, *live, cancel)?;
@@ -492,7 +530,34 @@ fn open(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
                 e.to_string()
             })?;
             s.started.store(true, std::sync::atomic::Ordering::Relaxed);
-            Ok(Opened { source: Box::new(source), title: s.title })
+            Ok(Opened { source: Box::new(source), title: s.title, heard: Arc::new(AtomicBool::new(true)) })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANNOT_DECODE, Input, open_safely, stream};
+
+    /// A file whose header says its sample rate is 0 makes the decoder panic; it is an error
+    /// instead.
+    #[test]
+    fn a_file_that_upsets_the_decoder_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zero.wav");
+        let mut wav = Vec::new();
+        for part in [&b"RIFF"[..], &1_036u32.to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes()] {
+            wav.extend_from_slice(part);
+        }
+        // PCM, one channel, rate 0, 0 bytes a second, 1 byte a frame, 8 bits.
+        for v in [1u16, 1, 0, 0, 0, 0, 1, 8] {
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&1_000u32.to_le_bytes());
+        wav.extend(std::iter::repeat_n(128u8, 1_000));
+        std::fs::write(&path, &wav).unwrap();
+        let result = open_safely(&Input::File(path), &stream::Cancel::default());
+        assert_eq!(result.err().as_deref(), Some(CANNOT_DECODE));
     }
 }

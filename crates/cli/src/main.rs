@@ -130,8 +130,8 @@ fn run() -> Result<Value, String> {
         other => Err(format!("{other} is not a command\n\n{HELP}")),
     }?;
     engine.settle(WAIT);
-    match engine.notices.iter().find(|n| n.error) {
-        Some(n) => Err(n.text.replacen("{}", &n.detail, 1)),
+    match engine.failure() {
+        Some(why) => Err(why),
         None => Ok(answer),
     }
 }

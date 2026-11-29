@@ -72,6 +72,15 @@ impl Presence {
     }
 }
 
+impl Info {
+    /// Whether the file is far smaller than the song's length needs: it was cut short, so most of
+    /// it, or all of it, cannot be played.
+    pub fn cut_short(&self) -> bool {
+        // Below 4 kbit/s: lower than any real recording is made at.
+        self.size > 0 && self.duration_ms >= 10_000 && self.size.saturating_mul(8_000) / self.duration_ms < 4_000
+    }
+}
+
 impl Track {
     /// The artist an album is listed under.
     pub fn album_artist(&self) -> &str {

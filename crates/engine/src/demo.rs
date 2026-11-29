@@ -170,7 +170,7 @@ fn tag(path: &Path, a: &DemoAlbum, title: &str, n: u32, cover: &[u8]) -> Result<
 }
 
 /// A short arpeggio over a soft bass, 8-bit mono.
-fn wav(seed: u32, seconds: u32) -> Vec<u8> {
+pub(crate) fn wav(seed: u32, seconds: u32) -> Vec<u8> {
     let scale = [0, 3, 5, 7, 10, 12, 15, 17];
     let root = 196.0 * 2f64.powf(f64::from(seed % 12) / 12.0);
     let samples = RATE * seconds;

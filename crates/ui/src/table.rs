@@ -28,6 +28,8 @@ pub struct Row {
     pub presence: Presence,
     /// The service in use was asked for it and does not have it.
     pub lacking: bool,
+    /// The file is far shorter than the song: it cannot be played.
+    pub damaged: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,7 +396,7 @@ impl Table<'_> {
                 egui::StrokeKind::Inside,
             );
         }
-        let absent = row.lacking || row.presence == Presence::Missing;
+        let absent = row.lacking || row.damaged || row.presence == Presence::Missing;
         let text = match (selected, absent, playing) {
             (true, _, _) => t.on_selection,
             (_, true, _) => t.weak,
@@ -416,7 +418,7 @@ impl Table<'_> {
                     let mut inner = cell;
                     let mark = match row.presence {
                         _ if playing => Some(Icon::Speaker),
-                        _ if row.lacking => Some(Icon::Missing),
+                        _ if row.lacking || row.damaged => Some(Icon::Missing),
                         Presence::Stream => Some(Icon::Waves),
                         Presence::Cloud => Some(Icon::Cloud),
                         Presence::Missing => Some(Icon::Missing),
@@ -424,7 +426,13 @@ impl Table<'_> {
                     };
                     if let Some(icon) = mark {
                         let at = Rect::from_center_size(pos2(cell.left() + 12.0, cell.center().y), vec2(14.0, 14.0));
-                        icons::draw(ui.painter(), at, icon, if playing && !selected { t.accent } else { soft });
+                        let color = match (playing, selected, row.damaged) {
+                            (_, true, _) => t.on_selection,
+                            (true, _, _) => t.accent,
+                            (_, _, true) => t.error,
+                            _ => soft,
+                        };
+                        icons::draw(ui.painter(), at, icon, color);
                         inner.min.x += 20.0;
                     }
                     cell_text(ui, inner, &row.title, text, false, 14.5);
@@ -455,6 +463,7 @@ impl Table<'_> {
             let state_text = match row.presence {
                 _ if playing => l.t("playing"),
                 _ if row.lacking => l.t("the service in use does not have it"),
+                _ if row.damaged => l.t(musiccraft_engine::core::DAMAGED),
                 Presence::Stream => l.t("plays from the streaming service in use"),
                 Presence::Cloud => l.t("in the cloud, not downloaded yet"),
                 Presence::Missing => l.t("the file is not on this computer"),
@@ -468,6 +477,8 @@ impl Table<'_> {
             }
             egui::WidgetInfo::selected(egui::Role::Row, true, selected, name)
         });
+        // The mark alone does not say why.
+        let r = if row.damaged { r.on_hover_text(l.t(musiccraft_engine::core::DAMAGED)) } else { r };
         chosen(ui, &r, selected);
         if r.clicked() || (r.secondary_clicked() && !selected) {
             let m = ui.input(|i| i.modifiers);

@@ -80,6 +80,21 @@ pub fn copy_in(music: &Path, files: &[PathBuf], stop: &AtomicBool, mut progress:
         }
         progress(i + 1);
     }
+    // A file that is only in the cloud can fail while it downloads; by now it may be here.
+    if !report.stopped && !stop.load(Ordering::Relaxed) {
+        let failed = std::mem::take(&mut report.failed);
+        for (file, first) in failed {
+            if stop.load(Ordering::Relaxed) {
+                report.failed.push((file, first));
+                continue;
+            }
+            match place(music, &file) {
+                Ok((_, true)) => report.copied += 1,
+                Ok((_, false)) => report.duplicates += 1,
+                Err(e) => report.failed.push((file, e)),
+            }
+        }
+    }
     report
 }
 
