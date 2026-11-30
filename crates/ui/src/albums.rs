@@ -64,7 +64,9 @@ impl App {
                 if opened {
                     y += detail_height;
                 }
-                if y < view.min.y - GAP || top > view.max.y {
+                // The album asked for is drawn wherever it is, so that it can be brought into view.
+                let reveal = opened && self.reveal_album;
+                if !reveal && (y < view.min.y - GAP || top > view.max.y) {
                     continue;
                 }
                 for col in 0..columns {
@@ -234,7 +236,8 @@ impl App {
         let Some(track) = self.engine.library().and_then(|l| l.track(id)).cloned() else { return };
         let playing = self.engine.now().item.is_some_and(|n| n == Item::local(id));
         let r = ui.interact(cell, ui.scope_id().with(("song", id)), Sense::click());
-        if self.focus_song.as_deref() == Some(id) {
+        // Focus given out of sight is lost, so it waits for the album to be brought into view.
+        if self.focus_song.as_deref() == Some(id) && ui.is_rect_visible(cell) {
             self.focus_song = None;
             r.request_focus();
         }

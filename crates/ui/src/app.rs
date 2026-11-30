@@ -152,6 +152,8 @@ pub struct App {
     pub(crate) go_to: Option<String>,
     /// The song of an open album that takes the focus when it is drawn.
     pub(crate) focus_song: Option<String>,
+    /// The queue brings the song that is playing into view and gives it the focus.
+    pub(crate) to_queue: bool,
 }
 
 /// Said when the search or the column browser hides the song that is playing.
@@ -273,6 +275,7 @@ impl App {
             played_from: None,
             go_to: None,
             focus_song: None,
+            to_queue: false,
         }
     }
 
@@ -389,7 +392,13 @@ impl App {
                     self.go_to = None;
                     self.focus_song = None;
                 }
-                Action::GoToCurrent => self.go_to_current(),
+                Action::GoToCurrent => {
+                    // The compact player has nowhere to show the song.
+                    if self.compact {
+                        self.set_compact(ctx, false);
+                    }
+                    self.go_to_current();
+                }
                 Action::ClearSearchAndGo => {
                     self.search.clear();
                     self.artist = None;
@@ -422,14 +431,7 @@ impl App {
                     Err(e) => self.engine.error("The Spotify sign-in did not work: {}", &e),
                 },
                 Action::FocusSearch => self.focus_search = true,
-                Action::Compact(on) => {
-                    self.compact = on;
-                    let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
-                    // Wide enough for the On Top check box beside a usable position bar.
-                    let min = if on { egui::vec2(600.0, 100.0) } else { egui::vec2(760.0, 480.0) };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                }
+                Action::Compact(on) => self.set_compact(ctx, on),
                 Action::KeepOnTop(on) => self.engine.change_settings(|s| s.keep_on_top = on),
                 Action::Dismiss => {
                     self.engine.notices.pop();
@@ -437,6 +439,15 @@ impl App {
                 Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
+    }
+
+    fn set_compact(&mut self, ctx: &egui::Context, on: bool) {
+        self.compact = on;
+        let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
+        // Wide enough for the On Top check box beside a usable position bar.
+        let min = if on { egui::vec2(600.0, 100.0) } else { egui::vec2(760.0, 480.0) };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
     }
 
     /// Shows the song that is playing: in the view it was started from when that view still
@@ -449,6 +460,7 @@ impl App {
         let held = item.source == Source::Local && self.engine.library().is_some_and(|l| l.track(&item.id).is_some());
         if !held {
             self.show_queue = true;
+            self.to_queue = true;
             return;
         }
         let view = match self.played_from.clone() {
@@ -627,6 +639,15 @@ impl App {
             return;
         }
         egui::Panel::bottom("status").frame(bar(t.sidebar)).show(ui, |ui| self.status_bar(ui));
+        // Before a library there may still be files opened from the system in the queue.
+        if self.show_queue {
+            egui::Panel::right("queue")
+                .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))
+                .default_size(290.0)
+                .size_range(220.0..=460.0)
+                .resizable(true)
+                .show(ui, |ui| self.queue_panel(ui));
+        }
         if self.engine.library().is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui));
             return;
@@ -638,14 +659,6 @@ impl App {
             .size_range(150.0..=360.0)
             .resizable(true)
             .show(ui, |ui| self.sidebar(ui));
-        if self.show_queue {
-            egui::Panel::right("queue")
-                .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))
-                .default_size(290.0)
-                .size_range(220.0..=460.0)
-                .resizable(true)
-                .show(ui, |ui| self.queue_panel(ui));
-        }
         if self.show_lyrics {
             egui::Panel::right("lyrics")
                 .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))

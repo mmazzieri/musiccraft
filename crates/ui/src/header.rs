@@ -423,7 +423,12 @@ impl App {
         }
         let start = pos.saturating_sub(5);
         let count = items.len().saturating_sub(start);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 44.0, count, |ui, range| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if self.to_queue {
+            let step = 44.0 + ui.spacing().item_spacing.y;
+            area = area.vertical_scroll_offset(pos.saturating_sub(start) as f32 * step);
+        }
+        area.show_rows(ui, 44.0, count, |ui, range| {
             for i in range {
                 let i = i + start;
                 let Some(item) = items.get(i) else { continue };
@@ -499,6 +504,9 @@ impl App {
         let t = tokens(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
         let current = i == pos;
+        if current && std::mem::take(&mut self.to_queue) {
+            r.request_focus();
+        }
         let state = if current { self.lang.t("playing") } else { "" };
         r.widget_info(|| {
             egui::WidgetInfo::selected(
