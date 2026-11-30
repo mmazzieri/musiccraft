@@ -5,11 +5,13 @@ GenericName=Music player
 GenericName[it]=Lettore musicale
 Comment=Music library and player for your files, servers, radio and subscriptions
 Comment[it]=Libreria e lettore musicale per i tuoi file, server, radio e abbonamenti
-Exec=musiccraft
+Exec=musiccraft %F
 TryExec=musiccraft
 Icon=it.mauromazzieri.musiccraft
 Terminal=false
 StartupNotify=true
 StartupWMClass=it.mauromazzieri.musiccraft
 Categories=AudioVideo;Audio;Player;
+# Offered under Open With; never made the default by the package.
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/vorbis;audio/x-vorbis+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/wav;audio/x-wav;audio/aiff;audio/x-aiff;audio/x-caf;
 Keywords=music;player;library;playlist;radio;musica;

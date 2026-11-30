@@ -31,6 +31,11 @@ pub enum Command {
         #[serde(default)]
         start: usize,
     },
+    /// Plays audio files given by the system (Open With, a file manager), in their order, without
+    /// adding them to the library; one that is a song of the library plays as that song.
+    PlayFiles {
+        paths: Vec<PathBuf>,
+    },
     PlayPause,
     Stop,
     Next,

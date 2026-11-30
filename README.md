@@ -46,7 +46,10 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
 - **Playing**: play queue, shuffle by songs or by albums (every song, or every album, once before any comes again), repeat, the next song prepared ahead, a compact player that can stay above other windows (View › Keep on Top), and even volume
   between songs from their ReplayGain or iTunes volume tags (Controls › Even Volume, at once); the sound
   output chosen in Controls › Output, kept for each computer, with the system's default standing in while
-  the chosen one is not connected.
+  the chosen one is not connected. Audio files opened from the system (Open With on Windows and Linux, a file
+  manager, or `musiccraft FILE…` everywhere; on macOS Open With does not reach the program yet) play in
+  their order without joining the library, in the window already open if there is one; Add to Library
+  in the queue keeps one.
 - **Formats**: MP3, AAC and ALAC (M4A), FLAC, Ogg Vorbis, WAV, AIFF, CAF.
 - **Music servers** with the Subsonic or OpenSubsonic API (Navidrome, Gonic, Airsonic and others): albums,
   playlists, search, streaming.

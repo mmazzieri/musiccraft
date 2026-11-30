@@ -26,6 +26,7 @@ fn window_with(view: &str, type_paths: bool) -> Harness<'static, App> {
         language: "en".to_owned(),
         theme: "light".to_owned(),
         type_paths,
+        files: Vec::new(),
     };
     let mut h = Harness::builder().with_size([1180.0, 760.0]).build_eframe(move |cc| App::new(&cc.egui_ctx, options));
     h.run_steps(4);

@@ -35,6 +35,8 @@ pub struct Options {
     pub language: String,
     /// Ask for paths in the window instead of showing the system's file chooser.
     pub type_paths: bool,
+    /// Audio files given by the system, played at the start without adding them to the library.
+    pub files: Vec<PathBuf>,
 }
 
 /// What the main area shows.
@@ -192,6 +194,15 @@ impl App {
             "services" => View::Services,
             _ => View::RecentlyAdded,
         };
+        // Only the person's own window takes files from a second start.
+        if !demo && options.screenshot.is_none() {
+            engine.listen_for_files();
+        }
+        if !options.files.is_empty()
+            && let Err(e) = engine.run(Command::PlayFiles { paths: options.files.clone() })
+        {
+            engine.error("{}", &e);
+        }
         // A picture of the lyrics of the song that is playing.
         let lyrics = options.view == "lyrics";
         if lyrics && options.screenshot.is_some() {
@@ -633,6 +644,10 @@ impl eframe::App for App {
         self.announce(ui, &spoken);
         self.apply(&ctx);
         self.keep_on_top(&ctx);
+        if std::mem::take(&mut self.engine.raise) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         for page in std::mem::take(&mut self.engine.to_open) {
             ctx.open_url(egui::OpenUrl::new_tab(page));
         }
@@ -642,6 +657,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.engine.stop_listening();
         self.engine.save_now();
     }
 }

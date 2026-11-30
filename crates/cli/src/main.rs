@@ -32,6 +32,7 @@ Commands
   albums | playlists | stations | services
   add PATH...              copy files or folders into the library
   play WORDS               play what matches, until it ends
+  open FILE...             play audio files, in order, without adding them to the library
   run JSON                 any command of the engine, for example
                            {\"cmd\":\"playlist_new\",\"name\":\"Mix\"}
   demo FOLDER              write a demonstration library
@@ -59,11 +60,23 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<Value, String> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Read as the system gives them: a file's name need not be text. The library and the files
+    // of `open` are kept as they are; any other word must be text, never a substitute.
+    let mut raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut library = None;
-    if args.first().is_some_and(|a| a == "--library") {
-        library = Some(PathBuf::from(args.get(1).ok_or("--library needs a folder")?));
-        args.drain(..2);
+    if raw.first().is_some_and(|a| a == "--library") {
+        library = Some(PathBuf::from(raw.get(1).ok_or("--library needs a folder")?));
+        raw.drain(..2);
+    }
+    let opens = raw.first().is_some_and(|a| a == "open");
+    let files: Vec<PathBuf> = if opens { raw.iter().skip(1).map(PathBuf::from).collect() } else { Vec::new() };
+    let words = if opens { raw.get(..1).unwrap_or_default() } else { &raw[..] };
+    let mut args: Vec<String> = words
+        .iter()
+        .map(|a| a.clone().into_string().map_err(|a| format!("{} is not text", a.to_string_lossy())))
+        .collect::<Result<_, _>>()?;
+    if opens {
+        args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
     }
     let Some(name) = args.first().cloned() else { return Err(HELP.to_owned()) };
     let rest = args.get(1..).unwrap_or_default().to_vec();
@@ -95,7 +108,11 @@ fn run() -> Result<Value, String> {
         Some(path) => Engine::isolated(&dir.join("cli"), Some(path.clone())),
         None => Engine::new(&dir),
     };
-    if engine.library().is_none() {
+    // Files from the system play without a library.
+    let plays_files = |command: &Command| matches!(command, Command::PlayFiles { .. });
+    let runs_files = name == "run"
+        && rest.first().and_then(|j| serde_json::from_str::<Command>(j).ok()).is_some_and(|c| plays_files(&c));
+    if engine.library().is_none() && name != "open" && !runs_files {
         let why = engine.notices.pop().map(|n| n.detail).unwrap_or_default();
         return Err(format!("no library is open; choose one in the window or with --library. {why}"));
     }
@@ -115,7 +132,13 @@ fn run() -> Result<Value, String> {
         "run" => {
             let json = rest.first().ok_or("run needs a command in JSON")?;
             let command: Command = serde_json::from_str(json).map_err(|e| e.to_string())?;
-            engine.run(command)
+            let playing = plays_files(&command);
+            let answer = engine.run(command)?;
+            // Playing files keeps the program running until they end, as `open` does.
+            if playing {
+                follow(&mut engine, &mut std::io::stderr())?;
+            }
+            Ok(answer)
         }
         "play" => {
             let found = songs(&mut engine, &rest)?;
@@ -125,6 +148,18 @@ fn run() -> Result<Value, String> {
                 return Err("nothing in the library matches".to_owned());
             }
             engine.run(Command::Play { items, start: 0 })?;
+            play(&mut engine)
+        }
+        "open" => {
+            let paths = files.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
+            let answer = engine.run(Command::PlayFiles { paths })?;
+            for left in answer["left_out"].as_array().into_iter().flatten() {
+                eprintln!(
+                    "left out: {} ({})",
+                    left["path"].as_str().unwrap_or_default(),
+                    left["why"].as_str().unwrap_or_default()
+                );
+            }
             play(&mut engine)
         }
         other => Err(format!("{other} is not a command\n\n{HELP}")),
@@ -138,6 +173,12 @@ fn run() -> Result<Value, String> {
 
 /// Follows the queue to its end, naming each song.
 fn play(engine: &mut Engine) -> Result<Value, String> {
+    follow(engine, &mut std::io::stdout())
+}
+
+/// Follows the queue to its end, naming each song on `out`; `run` names them on standard error,
+/// so that its answer alone is on standard output.
+fn follow(engine: &mut Engine, out: &mut dyn std::io::Write) -> Result<Value, String> {
     let mut last = None;
     loop {
         engine.tick();
@@ -146,13 +187,13 @@ fn play(engine: &mut Engine) -> Result<Value, String> {
             return Ok(Value::Null);
         }
         for page in std::mem::take(&mut engine.to_open) {
-            println!("{page}");
+            writeln!(out, "{page}").ok();
         }
         if now.status == NowStatus::Elsewhere {
             return Ok(Value::Null);
         }
         if now.item != last {
-            println!("{} — {}", now.meta.title, now.meta.artist);
+            writeln!(out, "{} — {}", now.meta.title, now.meta.artist).ok();
             last = now.item;
         }
         std::thread::sleep(Duration::from_millis(100));

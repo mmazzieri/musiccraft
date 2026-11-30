@@ -128,6 +128,9 @@ pub enum Source {
     },
     Spotify,
     Radio,
+    /// A file on this computer that is not in the library, opened from the system; `id` is its
+    /// path. It plays from the queue only: playlists and the library never keep one.
+    File,
 }
 
 /// A song, station or stream in a playlist or in the play queue.
@@ -148,7 +151,7 @@ impl Source {
         match self {
             Source::Server { account } => Some(format!("server:{account}")),
             Source::Spotify => Some("spotify".to_owned()),
-            Source::Local | Source::Radio => None,
+            Source::Local | Source::Radio | Source::File => None,
         }
     }
 

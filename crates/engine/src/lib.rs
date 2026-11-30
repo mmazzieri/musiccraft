@@ -17,6 +17,7 @@ pub mod command;
 pub mod core;
 pub mod demo;
 pub mod exported;
+pub mod handoff;
 pub mod list;
 pub mod matching;
 pub mod pages;
