@@ -18,6 +18,10 @@ fn window(view: &str) -> Harness<'static, App> {
 }
 
 fn window_with(view: &str, type_paths: bool) -> Harness<'static, App> {
+    window_sized(view, type_paths, [1180.0, 760.0])
+}
+
+fn window_sized(view: &str, type_paths: bool, size: [f32; 2]) -> Harness<'static, App> {
     let options = Options {
         demo: true,
         // With a picture asked for, the demonstration shows a song without opening a sound device.
@@ -28,7 +32,7 @@ fn window_with(view: &str, type_paths: bool) -> Harness<'static, App> {
         type_paths,
         files: Vec::new(),
     };
-    let mut h = Harness::builder().with_size([1180.0, 760.0]).build_eframe(move |cc| App::new(&cc.egui_ctx, options));
+    let mut h = Harness::builder().with_size(size).build_eframe(move |cc| App::new(&cc.egui_ctx, options));
     h.run_steps(4);
     h
 }
@@ -183,4 +187,115 @@ fn keep_on_top_is_in_the_menu_and_the_compact_player() {
     on_top.click();
     h.run_steps(3);
     assert!(!h.state().engine.settings.keep_on_top);
+}
+
+/// The song the window's sorted song list puts last, which is far below what the window shows.
+fn last_song(h: &Harness<'_, App>) -> Option<(String, String)> {
+    let lib = h.state().engine.library()?;
+    let mut list: Vec<_> = lib.tracks().collect();
+    musiccraft_library::query::sort(&mut list, musiccraft_library::query::Sort::Artist, false);
+    let t = list.last()?;
+    Some((t.id.clone(), t.info.title.clone()))
+}
+
+/// A song of the album the album grid puts last, below what the window shows.
+fn last_album_song(h: &Harness<'_, App>) -> Option<(String, String)> {
+    let lib = h.state().engine.library()?;
+    let mut albums = musiccraft_library::query::albums(lib.tracks());
+    albums.sort_by_cached_key(|a| {
+        (musiccraft_library::query::sort_key(&a.title), musiccraft_library::query::sort_key(&a.artist))
+    });
+    let id = albums.last()?.tracks.first()?.clone();
+    let title = lib.track(&id)?.info.title.clone();
+    Some((id, title))
+}
+
+fn play(h: &mut Harness<'_, App>, id: &str) {
+    h.state_mut().engine.hold(vec![musiccraft_library::Item::local(id)], 0);
+    h.run_steps(2);
+}
+
+/// Go to Current Song opens the songs, then selects and shows the row of the song that is
+/// playing, even when it is far down the list.
+#[test]
+fn go_to_current_song_shows_its_row() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (id, title) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    let shown = |h: &Harness<'_, App>| {
+        h.query_all_by_role(Role::Row).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+    };
+    h.state_mut().view = musiccraft_ui::View::Songs;
+    h.run_steps(3);
+    assert!(!shown(&h), "the song starts out of sight");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    let row = h
+        .query_all_by_role(Role::Row)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+        .expect("the row of the song is drawn");
+    assert!(row.accesskit_node().is_selected().unwrap_or(false));
+    assert!(row.accesskit_node().is_focused());
+}
+
+/// Started from an album, the song is shown with its album open.
+#[test]
+fn go_to_current_song_opens_its_album() {
+    let _one = alone();
+    // Small enough that the last album starts out of sight.
+    let mut h = window_sized("songs", false, [900.0, 520.0]);
+    let (id, title) = last_album_song(&h).unwrap();
+    play(&mut h, &id);
+    h.state_mut().played_from = Some(musiccraft_ui::View::Albums);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.view, musiccraft_ui::View::Albums);
+    let open = s.open_album.clone().expect("an album is open");
+    let lib = s.engine.library().unwrap();
+    let album = musiccraft_library::query::albums(lib.tracks()).into_iter().find(|a| a.key == open).unwrap();
+    assert!(album.tracks.contains(&id));
+    let focused = h.query_all_by_role(Role::ListItem).find(|n| n.accesskit_node().is_focused());
+    let label = focused.and_then(|n| n.accesskit_node().label()).unwrap_or_default();
+    assert!(label.starts_with(&title), "the song of the album has the focus: {label:?}");
+}
+
+/// From the compact player, Go to Current Song goes back to the full window to show the song.
+#[test]
+fn go_to_current_song_leaves_the_compact_player() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (id, title) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    h.state_mut().compact = true;
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    assert!(!h.state().compact);
+    assert!(h.query_all_by_role(Role::Row).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title))));
+}
+
+/// A search that hides the song is never cleared by itself: the status line says so and offers
+/// to clear it, and then the row is shown.
+#[test]
+fn a_search_hiding_the_song_is_cleared_only_when_asked() {
+    let _one = alone();
+    let mut h = window("songs");
+    let (id, title) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    "no song is called this".clone_into(&mut h.state_mut().search);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    assert_eq!(h.state().search, "no song is called this");
+    assert!(h.query_all_by_label("The search hides the song that is playing.").next().is_some());
+    h.get_by_role_and_label(Role::Button, "Clear the Search").click();
+    h.run_steps(4);
+    assert!(h.state().search.is_empty());
+    let row = h
+        .query_all_by_role(Role::Row)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+        .expect("the row of the song is drawn");
+    assert!(row.accesskit_node().is_selected().unwrap_or(false));
 }

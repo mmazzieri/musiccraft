@@ -140,7 +140,26 @@ impl App {
             let sub: Vec<&str> = parts.into_iter().filter(|s| !s.is_empty()).collect();
             (now.meta.title.clone(), sub.join(" — "))
         };
-        centered(ui, line(0.0, 19.0), &title, t.text, 15.0);
+        let spot = line(0.0, 19.0);
+        if now.item.is_some() && !title.is_empty() {
+            // Only the title's own width answers, so the rest of the line stays free.
+            let width =
+                ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), egui::FontId::proportional(15.0), t.text).size().x);
+            let hit = Rect::from_center_size(spot.center(), vec2(width.min(spot.width()) + 8.0, spot.height()));
+            let r = ui.interact(hit, ui.scope_id().with("now title"), egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &title));
+            let r = r.on_hover_text(self.lang.t("Go to Current Song"));
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if r.has_focus() {
+                ui.painter().rect_stroke(hit, 4.0, ui.visuals().widgets.active.bg_stroke, egui::StrokeKind::Inside);
+            }
+            if r.clicked() {
+                self.act(Action::GoToCurrent);
+            }
+        }
+        centered(ui, spot, &title, t.text, 15.0);
         let sub = match now.status {
             NowStatus::Loading => self.lang.t("Loading…").to_owned(),
             NowStatus::Elsewhere => self.lang.f("Opened in {}", &now.via),
@@ -308,6 +327,9 @@ impl App {
                 if listed && ui.button(self.lang.t("Show the Files")).clicked() {
                     self.dialog = Some(Dialog::NotAdded);
                 }
+                if n.text == crate::app::HIDDEN && ui.button(self.lang.t("Clear the Search")).clicked() {
+                    self.act(Action::ClearSearchAndGo);
+                }
                 ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
                 return;
             }
@@ -401,7 +423,12 @@ impl App {
         }
         let start = pos.saturating_sub(5);
         let count = items.len().saturating_sub(start);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 44.0, count, |ui, range| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if self.to_queue {
+            let step = 44.0 + ui.spacing().item_spacing.y;
+            area = area.vertical_scroll_offset(pos.saturating_sub(start) as f32 * step);
+        }
+        area.show_rows(ui, 44.0, count, |ui, range| {
             for i in range {
                 let i = i + start;
                 let Some(item) = items.get(i) else { continue };
@@ -477,6 +504,9 @@ impl App {
         let t = tokens(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
         let current = i == pos;
+        if current && std::mem::take(&mut self.to_queue) {
+            r.request_focus();
+        }
         let state = if current { self.lang.t("playing") } else { "" };
         r.widget_info(|| {
             egui::WidgetInfo::selected(

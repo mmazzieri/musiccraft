@@ -10,7 +10,7 @@ use crate::theme::{self, tokens};
 use egui::{Key, Modifiers, TextureHandle};
 use musiccraft_engine::{Command, Engine, Now, NowStatus, Theme};
 use musiccraft_library::smart::BuiltIn;
-use musiccraft_library::{Item, Meta, Track, default_folder};
+use musiccraft_library::{Item, Meta, Source, Track, default_folder};
 use musiccraft_services::Entry;
 use musiccraft_services::subsonic::AlbumList;
 use std::collections::HashMap;
@@ -100,6 +100,10 @@ pub enum Action {
     FocusSearch,
     Compact(bool),
     KeepOnTop(bool),
+    /// Shows the song that is playing where it was started from.
+    GoToCurrent,
+    /// Clears the search and the column browser's choices, then shows the song that is playing.
+    ClearSearchAndGo,
     Dismiss,
     Quit,
 }
@@ -142,6 +146,22 @@ pub struct App {
     announced: String,
     /// A warning a dialog shows beside the focused field, spoken in this frame.
     pub(crate) warning: Option<String>,
+    /// The view the songs playing were started from.
+    pub played_from: Option<View>,
+    /// The song the next table or album grid drawn selects and brings into view.
+    pub(crate) go_to: Option<String>,
+    /// The song of an open album that takes the focus when it is drawn.
+    pub(crate) focus_song: Option<String>,
+    /// The queue brings the song that is playing into view and gives it the focus.
+    pub(crate) to_queue: bool,
+}
+
+/// Said when the search or the column browser hides the song that is playing.
+pub const HIDDEN: &str = "The search hides the song that is playing.";
+
+/// Whether an item is the library's song `id`.
+pub(crate) fn same(item: &Item, id: &str) -> bool {
+    item.source == Source::Local && item.id == id
 }
 
 /// Where the demonstration library is kept.
@@ -252,6 +272,10 @@ impl App {
             demo,
             announced: String::new(),
             warning: None,
+            played_from: None,
+            go_to: None,
+            focus_song: None,
+            to_queue: false,
         }
     }
 
@@ -334,6 +358,7 @@ impl App {
             on(cmd, Key::O, Action::AddFiles);
             on(cmd, Key::F, Action::FocusSearch);
             on(cmd, Key::Comma, Action::Open(Dialog::settings()));
+            on(cmd, Key::L, Action::GoToCurrent);
             on(Modifiers::NONE, Key::F5, Action::Run(Command::Scan));
             if !typing {
                 on(cmd, Key::ArrowRight, Action::Run(Command::Next));
@@ -354,13 +379,32 @@ impl App {
         for a in std::mem::take(&mut self.actions) {
             match a {
                 Action::Run(c) => {
-                    if let Err(e) = self.engine.run(c) {
-                        self.engine.error("{}", &e);
+                    let play = matches!(c, Command::Play { .. });
+                    match self.engine.run(c) {
+                        Ok(_) if play => self.played_from = Some(self.view.clone()),
+                        Ok(_) => {}
+                        Err(e) => self.engine.error("{}", &e),
                     }
                 }
                 Action::Show(v) => {
                     self.view = v;
                     self.open_album = None;
+                    self.go_to = None;
+                    self.focus_song = None;
+                }
+                Action::GoToCurrent => {
+                    // The compact player has nowhere to show the song.
+                    if self.compact {
+                        self.set_compact(ctx, false);
+                    }
+                    self.go_to_current();
+                }
+                Action::ClearSearchAndGo => {
+                    self.search.clear();
+                    self.artist = None;
+                    self.genre = None;
+                    self.engine.notices.retain(|n| n.text != HIDDEN);
+                    self.go_to_current();
                 }
                 Action::Open(d) => self.dialog = Some(d),
                 Action::AddFiles => self.choose(Want::Add),
@@ -387,14 +431,7 @@ impl App {
                     Err(e) => self.engine.error("The Spotify sign-in did not work: {}", &e),
                 },
                 Action::FocusSearch => self.focus_search = true,
-                Action::Compact(on) => {
-                    self.compact = on;
-                    let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
-                    // Wide enough for the On Top check box beside a usable position bar.
-                    let min = if on { egui::vec2(600.0, 100.0) } else { egui::vec2(760.0, 480.0) };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                }
+                Action::Compact(on) => self.set_compact(ctx, on),
                 Action::KeepOnTop(on) => self.engine.change_settings(|s| s.keep_on_top = on),
                 Action::Dismiss => {
                     self.engine.notices.pop();
@@ -402,6 +439,75 @@ impl App {
                 Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
+    }
+
+    fn set_compact(&mut self, ctx: &egui::Context, on: bool) {
+        self.compact = on;
+        let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
+        // Wide enough for the On Top check box beside a usable position bar.
+        let min = if on { egui::vec2(600.0, 100.0) } else { egui::vec2(760.0, 480.0) };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
+    /// Shows the song that is playing: in the view it was started from when that view still
+    /// exists, otherwise among the songs; a song the library does not hold is shown in the queue.
+    pub(crate) fn go_to_current(&mut self) {
+        let Some(item) = self.engine.now().item else {
+            self.tell("Nothing is playing.");
+            return;
+        };
+        let held = item.source == Source::Local && self.engine.library().is_some_and(|l| l.track(&item.id).is_some());
+        if !held {
+            self.show_queue = true;
+            self.to_queue = true;
+            return;
+        }
+        let view = match self.played_from.clone() {
+            Some(View::Playlist(id))
+                if self.engine.playlist_items(&id).is_some_and(|items| items.iter().any(|i| same(i, &item.id))) =>
+            {
+                View::Playlist(id)
+            }
+            Some(v @ (View::Albums | View::RecentlyAdded | View::BuiltIn(_))) => v,
+            _ => View::Songs,
+        };
+        if self.view != view {
+            self.view = view;
+            self.open_album = None;
+        }
+        self.focus_song = None;
+        self.go_to = Some(item.id);
+    }
+
+    /// The view drawn does not show the song asked for: a search hides it, or it is looked for
+    /// among all the songs.
+    pub(crate) fn missed_go_to(&mut self) {
+        let filtered = self.engine.settings.column_browser
+            && self.view == View::Songs
+            && (self.artist.is_some() || self.genre.is_some());
+        if !self.search.trim().is_empty() || filtered {
+            self.go_to = None;
+            self.tell(HIDDEN);
+        } else if self.view == View::Songs {
+            self.go_to = None;
+        } else {
+            self.view = View::Songs;
+            self.open_album = None;
+        }
+    }
+
+    /// A message in the status line that is not an error.
+    fn tell(&mut self, text: &str) {
+        self.engine.notices.retain(|n| n.text != text);
+        self.engine.notices.push(musiccraft_engine::core::Notice {
+            text: text.to_owned(),
+            detail: String::new(),
+            error: false,
+            subject: String::new(),
+        });
+        let extra = self.engine.notices.len().saturating_sub(5);
+        self.engine.notices.drain(..extra);
     }
 
     /// Shows the system's file chooser, or, where there is none, a dialog that asks for the path.
@@ -533,6 +639,15 @@ impl App {
             return;
         }
         egui::Panel::bottom("status").frame(bar(t.sidebar)).show(ui, |ui| self.status_bar(ui));
+        // Before a library there may still be files opened from the system in the queue.
+        if self.show_queue {
+            egui::Panel::right("queue")
+                .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))
+                .default_size(290.0)
+                .size_range(220.0..=460.0)
+                .resizable(true)
+                .show(ui, |ui| self.queue_panel(ui));
+        }
         if self.engine.library().is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui));
             return;
@@ -544,14 +659,6 @@ impl App {
             .size_range(150.0..=360.0)
             .resizable(true)
             .show(ui, |ui| self.sidebar(ui));
-        if self.show_queue {
-            egui::Panel::right("queue")
-                .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))
-                .default_size(290.0)
-                .size_range(220.0..=460.0)
-                .resizable(true)
-                .show(ui, |ui| self.queue_panel(ui));
-        }
         if self.show_lyrics {
             egui::Panel::right("lyrics")
                 .frame(egui::Frame::new().fill(t.sidebar).inner_margin(8))
