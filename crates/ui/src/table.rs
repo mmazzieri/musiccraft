@@ -163,6 +163,13 @@ impl State {
         self.cursor_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
+    /// Selects one row, brings it into view and gives it the focus.
+    pub fn show_row(&mut self, row: usize) {
+        self.select(row, Modifiers::NONE);
+        self.reveal = Some(row);
+        self.focus_cursor = true;
+    }
+
     fn select(&mut self, row: usize, m: Modifiers) {
         if m.shift {
             self.selected = (self.anchor.min(row)..=self.anchor.max(row)).collect();

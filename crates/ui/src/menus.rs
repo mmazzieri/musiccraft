@@ -70,6 +70,7 @@ impl App {
                 ] {
                     self.pick(ui, name, None, Action::Show(view));
                 }
+                self.pick(ui, self.lang.t("Go to Current Song"), Some((cmd, Key::L)), Action::GoToCurrent);
                 ui.separator();
                 let mut queue = self.show_queue;
                 if ui.checkbox(&mut queue, self.lang.t("Play queue")).clicked() {

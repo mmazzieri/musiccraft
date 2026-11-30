@@ -144,6 +144,15 @@ impl App {
 
     /// A table of rows with its menu and events.
     pub(crate) fn song_table(&mut self, ui: &mut Ui, id: &str, rows: &[Row], kind: &Kind<'_>, name: &str) {
+        if let Some(song) = self.go_to.clone() {
+            match rows.iter().position(|r| r.item.as_ref().is_some_and(|i| crate::app::same(i, &song))) {
+                Some(row) => {
+                    self.go_to = None;
+                    self.tables.entry(id.to_owned()).or_default().show_row(row);
+                }
+                None => self.missed_go_to(),
+            }
+        }
         if rows.is_empty() {
             self.nothing(ui);
             return;
@@ -504,6 +513,9 @@ impl App {
             });
         });
         if rows.is_empty() && self.search.is_empty() {
+            if self.go_to.is_some() {
+                self.missed_go_to();
+            }
             let t = tokens(ui);
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);

@@ -10,7 +10,7 @@ use crate::theme::{self, tokens};
 use egui::{Key, Modifiers, TextureHandle};
 use musiccraft_engine::{Command, Engine, Now, NowStatus, Theme};
 use musiccraft_library::smart::BuiltIn;
-use musiccraft_library::{Item, Meta, Track, default_folder};
+use musiccraft_library::{Item, Meta, Source, Track, default_folder};
 use musiccraft_services::Entry;
 use musiccraft_services::subsonic::AlbumList;
 use std::collections::HashMap;
@@ -100,6 +100,10 @@ pub enum Action {
     FocusSearch,
     Compact(bool),
     KeepOnTop(bool),
+    /// Shows the song that is playing where it was started from.
+    GoToCurrent,
+    /// Clears the search and the column browser's choices, then shows the song that is playing.
+    ClearSearchAndGo,
     Dismiss,
     Quit,
 }
@@ -142,6 +146,20 @@ pub struct App {
     announced: String,
     /// A warning a dialog shows beside the focused field, spoken in this frame.
     pub(crate) warning: Option<String>,
+    /// The view the songs playing were started from.
+    pub played_from: Option<View>,
+    /// The song the next table or album grid drawn selects and brings into view.
+    pub(crate) go_to: Option<String>,
+    /// The song of an open album that takes the focus when it is drawn.
+    pub(crate) focus_song: Option<String>,
+}
+
+/// Said when the search or the column browser hides the song that is playing.
+pub const HIDDEN: &str = "The search hides the song that is playing.";
+
+/// Whether an item is the library's song `id`.
+pub(crate) fn same(item: &Item, id: &str) -> bool {
+    item.source == Source::Local && item.id == id
 }
 
 /// Where the demonstration library is kept.
@@ -252,6 +270,9 @@ impl App {
             demo,
             announced: String::new(),
             warning: None,
+            played_from: None,
+            go_to: None,
+            focus_song: None,
         }
     }
 
@@ -334,6 +355,7 @@ impl App {
             on(cmd, Key::O, Action::AddFiles);
             on(cmd, Key::F, Action::FocusSearch);
             on(cmd, Key::Comma, Action::Open(Dialog::settings()));
+            on(cmd, Key::L, Action::GoToCurrent);
             on(Modifiers::NONE, Key::F5, Action::Run(Command::Scan));
             if !typing {
                 on(cmd, Key::ArrowRight, Action::Run(Command::Next));
@@ -354,13 +376,26 @@ impl App {
         for a in std::mem::take(&mut self.actions) {
             match a {
                 Action::Run(c) => {
-                    if let Err(e) = self.engine.run(c) {
-                        self.engine.error("{}", &e);
+                    let play = matches!(c, Command::Play { .. });
+                    match self.engine.run(c) {
+                        Ok(_) if play => self.played_from = Some(self.view.clone()),
+                        Ok(_) => {}
+                        Err(e) => self.engine.error("{}", &e),
                     }
                 }
                 Action::Show(v) => {
                     self.view = v;
                     self.open_album = None;
+                    self.go_to = None;
+                    self.focus_song = None;
+                }
+                Action::GoToCurrent => self.go_to_current(),
+                Action::ClearSearchAndGo => {
+                    self.search.clear();
+                    self.artist = None;
+                    self.genre = None;
+                    self.engine.notices.retain(|n| n.text != HIDDEN);
+                    self.go_to_current();
                 }
                 Action::Open(d) => self.dialog = Some(d),
                 Action::AddFiles => self.choose(Want::Add),
@@ -402,6 +437,65 @@ impl App {
                 Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
+    }
+
+    /// Shows the song that is playing: in the view it was started from when that view still
+    /// exists, otherwise among the songs; a song the library does not hold is shown in the queue.
+    pub(crate) fn go_to_current(&mut self) {
+        let Some(item) = self.engine.now().item else {
+            self.tell("Nothing is playing.");
+            return;
+        };
+        let held = item.source == Source::Local && self.engine.library().is_some_and(|l| l.track(&item.id).is_some());
+        if !held {
+            self.show_queue = true;
+            return;
+        }
+        let view = match self.played_from.clone() {
+            Some(View::Playlist(id))
+                if self.engine.playlist_items(&id).is_some_and(|items| items.iter().any(|i| same(i, &item.id))) =>
+            {
+                View::Playlist(id)
+            }
+            Some(v @ (View::Albums | View::RecentlyAdded | View::BuiltIn(_))) => v,
+            _ => View::Songs,
+        };
+        if self.view != view {
+            self.view = view;
+            self.open_album = None;
+        }
+        self.focus_song = None;
+        self.go_to = Some(item.id);
+    }
+
+    /// The view drawn does not show the song asked for: a search hides it, or it is looked for
+    /// among all the songs.
+    pub(crate) fn missed_go_to(&mut self) {
+        let filtered = self.engine.settings.column_browser
+            && self.view == View::Songs
+            && (self.artist.is_some() || self.genre.is_some());
+        if !self.search.trim().is_empty() || filtered {
+            self.go_to = None;
+            self.tell(HIDDEN);
+        } else if self.view == View::Songs {
+            self.go_to = None;
+        } else {
+            self.view = View::Songs;
+            self.open_album = None;
+        }
+    }
+
+    /// A message in the status line that is not an error.
+    fn tell(&mut self, text: &str) {
+        self.engine.notices.retain(|n| n.text != text);
+        self.engine.notices.push(musiccraft_engine::core::Notice {
+            text: text.to_owned(),
+            detail: String::new(),
+            error: false,
+            subject: String::new(),
+        });
+        let extra = self.engine.notices.len().saturating_sub(5);
+        self.engine.notices.drain(..extra);
     }
 
     /// Shows the system's file chooser, or, where there is none, a dialog that asks for the path.

@@ -184,3 +184,83 @@ fn keep_on_top_is_in_the_menu_and_the_compact_player() {
     h.run_steps(3);
     assert!(!h.state().engine.settings.keep_on_top);
 }
+
+/// The song the window's sorted song list puts last, which is far below what the window shows.
+fn last_song(h: &Harness<'_, App>) -> Option<(String, String)> {
+    let lib = h.state().engine.library()?;
+    let mut list: Vec<_> = lib.tracks().collect();
+    musiccraft_library::query::sort(&mut list, musiccraft_library::query::Sort::Artist, false);
+    let t = list.last()?;
+    Some((t.id.clone(), t.info.title.clone()))
+}
+
+fn play(h: &mut Harness<'_, App>, id: &str) {
+    h.state_mut().engine.hold(vec![musiccraft_library::Item::local(id)], 0);
+    h.run_steps(2);
+}
+
+/// Go to Current Song opens the songs, then selects and shows the row of the song that is
+/// playing, even when it is far down the list.
+#[test]
+fn go_to_current_song_shows_its_row() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (id, title) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    let shown = |h: &Harness<'_, App>| {
+        h.query_all_by_role(Role::Row).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+    };
+    h.state_mut().view = musiccraft_ui::View::Songs;
+    h.run_steps(3);
+    assert!(!shown(&h), "the song starts out of sight");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    let row = h
+        .query_all_by_role(Role::Row)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+        .expect("the row of the song is drawn");
+    assert!(row.accesskit_node().is_selected().unwrap_or(false));
+    assert!(row.accesskit_node().is_focused());
+}
+
+/// Started from an album, the song is shown with its album open.
+#[test]
+fn go_to_current_song_opens_its_album() {
+    let _one = alone();
+    let mut h = window("songs");
+    let (id, _) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    h.state_mut().played_from = Some(musiccraft_ui::View::Albums);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.view, musiccraft_ui::View::Albums);
+    let open = s.open_album.clone().expect("an album is open");
+    let lib = s.engine.library().unwrap();
+    let album = musiccraft_library::query::albums(lib.tracks()).into_iter().find(|a| a.key == open).unwrap();
+    assert!(album.tracks.contains(&id));
+}
+
+/// A search that hides the song is never cleared by itself: the status line says so and offers
+/// to clear it, and then the row is shown.
+#[test]
+fn a_search_hiding_the_song_is_cleared_only_when_asked() {
+    let _one = alone();
+    let mut h = window("songs");
+    let (id, title) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    "no song is called this".clone_into(&mut h.state_mut().search);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(4);
+    assert_eq!(h.state().search, "no song is called this");
+    assert!(h.query_all_by_label("The search hides the song that is playing.").next().is_some());
+    h.get_by_role_and_label(Role::Button, "Clear the Search").click();
+    h.run_steps(4);
+    assert!(h.state().search.is_empty());
+    let row = h
+        .query_all_by_role(Role::Row)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&title)))
+        .expect("the row of the song is drawn");
+    assert!(row.accesskit_node().is_selected().unwrap_or(false));
+}

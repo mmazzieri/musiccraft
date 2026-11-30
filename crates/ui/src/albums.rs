@@ -27,6 +27,19 @@ pub struct Tile {
 impl App {
     /// A grid of the library's albums.
     pub(crate) fn album_grid(&mut self, ui: &mut Ui, id: &str, albums: &[Album]) {
+        if let Some(song) = self.go_to.take() {
+            match albums.iter().find(|a| a.tracks.contains(&song)) {
+                Some(a) => {
+                    self.open_album = Some(a.key.clone());
+                    self.reveal_album = true;
+                    self.focus_song = Some(song);
+                }
+                None => {
+                    self.go_to = Some(song);
+                    self.missed_go_to();
+                }
+            }
+        }
         if albums.is_empty() {
             self.nothing(ui);
             return;
@@ -221,6 +234,10 @@ impl App {
         let Some(track) = self.engine.library().and_then(|l| l.track(id)).cloned() else { return };
         let playing = self.engine.now().item.is_some_and(|n| n == Item::local(id));
         let r = ui.interact(cell, ui.scope_id().with(("song", id)), Sense::click());
+        if self.focus_song.as_deref() == Some(id) {
+            self.focus_song = None;
+            r.request_focus();
+        }
         r.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::Role::ListItem,
