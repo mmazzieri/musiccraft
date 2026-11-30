@@ -19,14 +19,13 @@ pub fn read(file: &Path, rel: &str) -> Result<Info, String> {
 }
 
 /// Like [`read`], with the stars another player wrote in the file, when they are unambiguous.
+///
+/// The common tag gives every kind of rating as stars, guessing when the scale is unclear, and
+/// leaves out the ones it cannot convert, so the file's own frames are read. The file is parsed
+/// once, as its own kind, and then seen through the common tag.
 pub fn read_rated(file: &Path, rel: &str) -> Result<(Info, Option<u8>), String> {
-    let tagged = lofty::read_from_path(file).map_err(|e| e.to_string())?;
-    let info = info_of(&tagged, file, rel);
-    // The common tag gives every kind of rating as stars, guessing when the scale is unclear, so
-    // the file's own frames are read, and only when the common tag shows there is one.
-    let rated = tagged.tags().iter().any(|t| t.get(ItemKey::Popularimeter).is_some());
-    let stars = if rated { rating(file, tagged.file_type()) } else { None };
-    Ok((info, stars))
+    let (tagged, stars) = read_with_rating(file)?;
+    Ok((info_of(&tagged, file, rel), stars))
 }
 
 fn info_of(tagged: &lofty::file::TaggedFile, file: &Path, rel: &str) -> Info {
@@ -64,57 +63,68 @@ fn info_of(tagged: &lofty::file::TaggedFile, file: &Path, rel: &str) -> Info {
     info
 }
 
-/// The stars written in a file's own rating frames: ID3 `POPM`, Vorbis `RATING`, MP4 `rate`.
-/// `FMPS_RATING` is not read: the common tag does not show it, and looking for it would read every
-/// FLAC and Ogg file twice.
+/// The stars written in a file's own rating frames: ID3 `POPM`, Vorbis `RATING`, `RATING:<who>`
+/// and `FMPS_RATING`, MP4 `rate`.
 /// Unknown when no frame gives a rating on an evident scale, or when two of them disagree.
-fn rating(file: &Path, kind: lofty::file::FileType) -> Option<u8> {
+fn read_with_rating(file: &Path) -> Result<(lofty::file::TaggedFile, Option<u8>), String> {
     use lofty::config::ParseOptions;
-    use lofty::file::FileType;
+    use lofty::file::{FileType, TaggedFile};
     use lofty::mp4::{AtomData, AtomIdent};
-    let mut reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    let options = ParseOptions::new().read_properties(false).read_cover_art(false);
+    let probe =
+        lofty::probe::Probe::open(file).map_err(|e| e.to_string())?.guess_file_type().map_err(|e| e.to_string())?;
+    let Some(kind) = probe.file_type() else { return Ok((probe.read().map_err(|e| e.to_string())?, None)) };
+    let options = ParseOptions::default();
+    let mut reader = probe.into_inner();
     let mut found: Vec<Option<u8>> = Vec::new();
-    match kind {
+    let tagged: TaggedFile = match kind {
         FileType::Mpeg => {
-            let mpeg = lofty::mpeg::MpegFile::read_from(&mut reader, options).ok()?;
-            found.extend(popm_ratings(mpeg.id3v2()?));
+            let f = lofty::mpeg::MpegFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(f.id3v2().map(popm_ratings).unwrap_or_default());
+            f.into()
         }
         FileType::Wav => {
-            let wav = lofty::iff::wav::WavFile::read_from(&mut reader, options).ok()?;
-            found.extend(popm_ratings(wav.id3v2()?));
+            let f = lofty::iff::wav::WavFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(f.id3v2().map(popm_ratings).unwrap_or_default());
+            f.into()
         }
         FileType::Aiff => {
-            let aiff = lofty::iff::aiff::AiffFile::read_from(&mut reader, options).ok()?;
-            found.extend(popm_ratings(aiff.id3v2()?));
+            let f = lofty::iff::aiff::AiffFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(f.id3v2().map(popm_ratings).unwrap_or_default());
+            f.into()
         }
         FileType::Flac => {
-            let flac = lofty::flac::FlacFile::read_from(&mut reader, options).ok()?;
-            found.extend(vorbis_ratings(flac.vorbis_comments()?));
+            let f = lofty::flac::FlacFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(f.vorbis_comments().map(vorbis_ratings).unwrap_or_default());
+            f.into()
         }
         FileType::Vorbis => {
-            let ogg = lofty::ogg::VorbisFile::read_from(&mut reader, options).ok()?;
-            found.extend(vorbis_ratings(ogg.vorbis_comments()));
+            let f = lofty::ogg::VorbisFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(vorbis_ratings(f.vorbis_comments()));
+            f.into()
         }
         FileType::Opus => {
-            let ogg = lofty::ogg::OpusFile::read_from(&mut reader, options).ok()?;
-            found.extend(vorbis_ratings(ogg.vorbis_comments()));
+            let f = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(|e| e.to_string())?;
+            found.extend(vorbis_ratings(f.vorbis_comments()));
+            f.into()
         }
         FileType::Mp4 => {
-            let mp4 = lofty::mp4::Mp4File::read_from(&mut reader, options).ok()?;
+            let f = lofty::mp4::Mp4File::read_from(&mut reader, options).map_err(|e| e.to_string())?;
             let rate = AtomIdent::Fourcc(*b"rate");
-            for d in mp4.ilst()?.into_iter().filter(|a| *a.ident() == rate).flat_map(lofty::mp4::Atom::data) {
-                found.push(match d {
-                    AtomData::UTF8(t) | AtomData::UTF16(t) => t.trim().parse().ok().and_then(percent_stars),
-                    AtomData::SignedInteger(n) => u32::try_from(*n).ok().and_then(percent_stars),
-                    AtomData::UnsignedInteger(n) => percent_stars(*n),
-                    _ => None,
-                });
+            if let Some(ilst) = f.ilst() {
+                for d in ilst.into_iter().filter(|a| *a.ident() == rate).flat_map(lofty::mp4::Atom::data) {
+                    found.push(match d {
+                        AtomData::UTF8(t) | AtomData::UTF16(t) => t.trim().parse().ok().and_then(percent_stars),
+                        AtomData::SignedInteger(n) => u32::try_from(*n).ok().and_then(percent_stars),
+                        AtomData::UnsignedInteger(n) => percent_stars(*n),
+                        _ => None,
+                    });
+                }
             }
+            f.into()
         }
-        _ => return None,
-    }
-    agreed(&found)
+        _ => lofty::probe::Probe::with_file_type(reader, kind).read().map_err(|e| e.to_string())?,
+    };
+    Ok((tagged, agreed(&found)))
 }
 
 fn popm_ratings(tag: &lofty::id3::v2::Id3v2Tag) -> Vec<Option<u8>> {
@@ -152,14 +162,27 @@ fn percent_stars(n: u32) -> Option<u8> {
     }
 }
 
-/// The Vorbis comments `RATING` and `RATING:<who>`.
+/// The Vorbis comments `RATING`, `RATING:<who>` and `FMPS_RATING`.
 fn vorbis_ratings(tag: &lofty::ogg::tag::VorbisComments) -> Vec<Option<u8>> {
     tag.items()
         .filter_map(|(key, value)| {
             let key = key.to_ascii_uppercase();
-            (key == "RATING" || key.starts_with("RATING:")).then(|| vorbis_stars(value))
+            if key == "FMPS_RATING" {
+                Some(fraction_stars(value))
+            } else {
+                (key == "RATING" || key.starts_with("RATING:")).then(|| vorbis_stars(value))
+            }
         })
         .collect()
+}
+
+/// `FMPS_RATING`: a fraction from 0 to 1, in fifths for most players; 0 is no rating.
+fn fraction_stars(value: &str) -> Option<u8> {
+    let f: f64 = value.trim().parse().ok()?;
+    [(0.3, 1), (0.5, 2), (0.7, 3), (0.9, 4), (1.0, 5)]
+        .into_iter()
+        .find(|(below, _)| f > 0.0 && f <= 1.0 && (f < *below || *below >= 1.0))
+        .map(|(_, stars)| stars)
 }
 
 /// `RATING`: `n/5`, or a number from 0 to 100. A plain number up to 5 could be stars or a
@@ -402,8 +425,8 @@ fn mp4_itunnorm(file: &Path) -> Option<(f32, Option<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        agreed, factor, from_path, itunnorm, leveling, lyrics, parse_db, popm_stars, read, read_rated, vorbis_stars,
-        write_lyrics,
+        agreed, factor, fraction_stars, from_path, itunnorm, leveling, lyrics, parse_db, popm_stars, read, read_rated,
+        vorbis_stars, write_lyrics,
     };
     use lofty::config::WriteOptions;
     use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
@@ -535,6 +558,40 @@ mod tests {
         assert_eq!(read(&dir.path().join("high.wav"), "high.wav").unwrap().title, "Valutato");
     }
 
+    /// A FLAC file with the given Vorbis comments and no audio frames.
+    fn flac(path: &std::path::Path, comments: &[(&str, &str)]) {
+        use lofty::ogg::tag::VorbisComments;
+        // STREAMINFO: 4096-sample blocks, 44.1 kHz, stereo, 16 bits, no samples.
+        let mut bytes = b"fLaC".to_vec();
+        bytes.extend([0x80, 0, 0, 34, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend([0x0A, 0xC4, 0x42, 0xF0, 0, 0, 0, 0]);
+        bytes.extend([0; 16]);
+        std::fs::write(path, bytes).unwrap();
+        let mut tag = VorbisComments::new();
+        for (key, value) in comments {
+            tag.push((*key).to_owned(), (*value).to_owned());
+        }
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    /// Vorbis ratings the common tag cannot convert, as `RATING:<who>=4/5`, are still read; and
+    /// `FMPS_RATING` counts as one more rating that must agree.
+    #[test]
+    fn vorbis_ratings_reach_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let stars = |name: &str, comments: &[(&str, &str)]| {
+            let file = dir.path().join(name);
+            flac(&file, comments);
+            read_rated(&file, name).unwrap().1
+        };
+        let who = stars("who.flac", &[("RATING:listener@example.org", "4/5")]);
+        assert_eq!(who, Some(4));
+        assert!(stars("fmps.flac", &[("FMPS_RATING", "1.0")]) > stars("low.flac", &[("FMPS_RATING", "0.2")]));
+        assert_eq!(stars("both.flac", &[("RATING", "80"), ("FMPS_RATING", "0.8")]), who);
+        assert_eq!(stars("disagree.flac", &[("RATING", "80"), ("FMPS_RATING", "0.2")]), None);
+        assert_eq!(stars("none.flac", &[("TITLE", "Senza voto")]), None);
+    }
+
     /// Text ratings are taken only on a scale they make evident.
     #[test]
     fn text_ratings_need_an_evident_scale() {
@@ -543,6 +600,10 @@ mod tests {
         assert_eq!(vorbis_stars("3"), None, "stars or a percentage");
         assert_eq!(vorbis_stars("0"), None);
         assert_eq!(vorbis_stars("7/10"), None);
+        assert!(fraction_stars("0.8") > fraction_stars("0.4"));
+        assert_eq!(fraction_stars("0"), None);
+        assert_eq!(fraction_stars("1.5"), None);
+        assert_eq!(fraction_stars("NaN"), None);
         assert!(popm_stars(196) > popm_stars(128));
         assert_eq!(agreed(&[Some(4), None]), None);
         assert_eq!(agreed(&[]), None);
