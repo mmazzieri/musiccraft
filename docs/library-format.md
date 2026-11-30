@@ -44,6 +44,9 @@ UTF-8 JSON:
 | `playlist/<id>` | `name`, `created`, `items` or `smart`, `removed` | playlists |
 | `station/<id>` | `station`, `removed` | playlists |
 
+A `rating` taken from the stars in a song's file, while the song had no rating, is written with `t` = 1, so
+that a rating given on any computer, written later with a real time, always wins over it.
+
 Fields are never removed or given another meaning within a version. Values a program does not know stay in
 the file of the device that wrote them.
 

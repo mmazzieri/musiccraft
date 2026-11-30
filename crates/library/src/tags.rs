@@ -65,6 +65,8 @@ fn info_of(tagged: &lofty::file::TaggedFile, file: &Path, rel: &str) -> Info {
 }
 
 /// The stars written in a file's own rating frames: ID3 `POPM`, Vorbis `RATING`, MP4 `rate`.
+/// `FMPS_RATING` is not read: the common tag does not show it, and looking for it would read every
+/// FLAC and Ogg file twice.
 /// Unknown when no frame gives a rating on an evident scale, or when two of them disagree.
 fn rating(file: &Path, kind: lofty::file::FileType) -> Option<u8> {
     use lofty::config::ParseOptions;
@@ -100,8 +102,8 @@ fn rating(file: &Path, kind: lofty::file::FileType) -> Option<u8> {
         }
         FileType::Mp4 => {
             let mp4 = lofty::mp4::Mp4File::read_from(&mut reader, options).ok()?;
-            let atom = mp4.ilst()?.get(&AtomIdent::Fourcc(*b"rate"))?;
-            for d in atom.data() {
+            let rate = AtomIdent::Fourcc(*b"rate");
+            for d in mp4.ilst()?.into_iter().filter(|a| *a.ident() == rate).flat_map(lofty::mp4::Atom::data) {
                 found.push(match d {
                     AtomData::UTF8(t) | AtomData::UTF16(t) => t.trim().parse().ok().and_then(percent_stars),
                     AtomData::SignedInteger(n) => u32::try_from(*n).ok().and_then(percent_stars),
@@ -150,31 +152,14 @@ fn percent_stars(n: u32) -> Option<u8> {
     }
 }
 
-/// The Vorbis comments `RATING`, `RATING:<who>` and `FMPS_RATING`.
+/// The Vorbis comments `RATING` and `RATING:<who>`.
 fn vorbis_ratings(tag: &lofty::ogg::tag::VorbisComments) -> Vec<Option<u8>> {
     tag.items()
         .filter_map(|(key, value)| {
             let key = key.to_ascii_uppercase();
-            if key == "FMPS_RATING" {
-                Some(fraction_stars(value))
-            } else if key == "RATING" || key.starts_with("RATING:") {
-                Some(vorbis_stars(value))
-            } else {
-                None
-            }
+            (key == "RATING" || key.starts_with("RATING:")).then(|| vorbis_stars(value))
         })
         .collect()
-}
-
-/// `FMPS_RATING`: a fraction from 0.0 to 1.0.
-fn fraction_stars(value: &str) -> Option<u8> {
-    let x: f64 = value.trim().parse().ok()?;
-    if !(x > 0.0 && x <= 1.0) {
-        return None;
-    }
-    // At most 5 by the check above.
-    let stars = (x * 5.0).round().clamp(1.0, 5.0);
-    (1..=5u8).find(|s| f64::from(*s) == stars)
 }
 
 /// `RATING`: `n/5`, or a number from 0 to 100. A plain number up to 5 could be stars or a
@@ -417,8 +402,8 @@ fn mp4_itunnorm(file: &Path) -> Option<(f32, Option<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        agreed, factor, fraction_stars, from_path, itunnorm, leveling, lyrics, parse_db, popm_stars, read, read_rated,
-        vorbis_stars, write_lyrics,
+        agreed, factor, from_path, itunnorm, leveling, lyrics, parse_db, popm_stars, read, read_rated, vorbis_stars,
+        write_lyrics,
     };
     use lofty::config::WriteOptions;
     use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
@@ -558,10 +543,6 @@ mod tests {
         assert_eq!(vorbis_stars("3"), None, "stars or a percentage");
         assert_eq!(vorbis_stars("0"), None);
         assert_eq!(vorbis_stars("7/10"), None);
-        assert!(fraction_stars("1.0") > fraction_stars("0.4"));
-        assert_eq!(fraction_stars("0"), None);
-        assert_eq!(fraction_stars("2"), None);
-        assert_eq!(fraction_stars("NaN"), None);
         assert!(popm_stars(196) > popm_stars(128));
         assert_eq!(agreed(&[Some(4), None]), None);
         assert_eq!(agreed(&[]), None);

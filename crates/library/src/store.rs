@@ -108,6 +108,10 @@ struct Merged {
     device: String,
 }
 
+/// When a rating read from a file is written: before anything a person writes, so that any rating
+/// given in MusicCraft, on any computer, wins over it.
+const FROM_FILE: u64 = 1;
+
 /// What another program knew about a song.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct History {
@@ -1018,13 +1022,31 @@ impl Library {
     }
 
     /// Stars read from a song's file become its rating only while the catalogue has none: a
-    /// rating given in MusicCraft, zero included, is never replaced by a tag.
+    /// rating given in MusicCraft, zero included, is never replaced by a tag. The cell is written
+    /// at [`FROM_FILE`], older than any a person writes, so that a rating given on another
+    /// computer that has not arrived yet still wins when it does.
     fn rating_from_file(&mut self, key: &str, stars: Option<u8>) {
-        if let Some(stars) = stars.filter(|s| (1..=5).contains(s))
-            && self.field::<u8>(key, "rating").is_none()
-        {
-            self.set(Section::Activity, key, "rating", Value::from(stars));
+        let Some(stars) = stars.filter(|s| (1..=5).contains(s)) else { return };
+        if self.field::<u8>(key, "rating").is_some() {
+            return;
         }
+        let v = Value::from(stars);
+        if let Some(own) = self.own.get_mut(Section::Activity as usize) {
+            own.records
+                .entry(key.to_owned())
+                .or_default()
+                .insert("rating".to_owned(), Cell { v: v.clone(), t: FROM_FILE });
+        }
+        if let Some(d) = self.dirty.get_mut(Section::Activity as usize) {
+            *d = true;
+        }
+        let device = self.device.clone();
+        self.put(key, "rating", Merged { v, t: FROM_FILE, device });
+    }
+
+    /// Whether a song has no rating but what its file said.
+    fn rating_unset(&self, key: &str) -> bool {
+        self.merged.get(key).and_then(|r| r.get("rating")).is_none_or(|m| m.t <= FROM_FILE)
     }
 
     /// Takes in what another program knew about songs. The person's own stars and love in this
@@ -1036,7 +1058,8 @@ impl Library {
             if h.added > 0 && (added == 0 || h.added < added) {
                 self.set(Section::Tracks, &key, "added", Value::from(h.added));
             }
-            if h.rating > 0 && self.field::<u8>(&key, "rating").is_none() {
+            // Stars another program kept count more than those in a file.
+            if h.rating > 0 && self.rating_unset(&key) {
                 self.set(Section::Activity, &key, "rating", Value::from(h.rating.min(5)));
             }
             if h.loved && self.field::<bool>(&key, "loved").is_none() {
@@ -1279,6 +1302,38 @@ mod tests {
         a.set_rating(&id, 0).unwrap();
         a.apply_scan(rated("1.mp3", 12, 5));
         assert_eq!(a.track(&id).unwrap().rating, 0, "a rating taken away stays away");
+    }
+
+    /// A rating given on another computer wins over a file's, even when it arrives after the
+    /// file was read; and stars another program kept win over those in the file.
+    #[test]
+    fn a_file_rating_gives_way_to_people() {
+        let (shared, la, lb) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut a = open(shared.path(), la.path(), "aaa");
+        a.apply_scan(found(&[("1.mp3", 10)]));
+        a.save().unwrap();
+        let id = a.tracks().next().unwrap().id.clone();
+        let mut b = open(shared.path(), lb.path(), "bbb");
+        a.set_rating(&id, 0).unwrap();
+        a.save().unwrap();
+        let mut s = found(&[("1.mp3", 11)]);
+        s.ratings.insert("1.mp3".to_owned(), 5);
+        b.apply_scan(s);
+        assert_eq!(b.track(&id).unwrap().rating, 5, "b has not seen a's rating yet");
+        b.save().unwrap();
+        a.refresh();
+        b.refresh();
+        assert_eq!((a.track(&id).unwrap().rating, b.track(&id).unwrap().rating), (0, 0));
+
+        let mut s = found(&[("2.mp3", 20)]);
+        s.ratings.insert("2.mp3".to_owned(), 2);
+        let other = tempfile::tempdir().unwrap();
+        let mut c = open(other.path(), la.path(), "ccc");
+        c.apply_scan(s);
+        let two = c.tracks().next().unwrap().id.clone();
+        c.add_history(&[(two.clone(), super::History { rating: 5, ..super::History::default() })]);
+        assert_eq!(c.track(&two).unwrap().rating, 5);
     }
 
     /// A value written after seeing another computer's value wins over it, even when that
