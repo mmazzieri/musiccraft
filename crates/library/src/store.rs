@@ -740,8 +740,10 @@ impl Library {
         let mut added = 0;
         for info in scan.read {
             let value = serde_json::to_value(&info).unwrap_or(Value::Null);
+            let stars = scan.ratings.get(&info.path).copied();
             if let Some(id) = by_path.get(&info.path) {
                 let key = format!("track/{id}");
+                self.rating_from_file(&key, stars);
                 let old: Option<Info> = self.field(&key, "info");
                 if old.as_ref() != Some(&info) {
                     self.set(Section::Tracks, &key, "info", value);
@@ -773,6 +775,7 @@ impl Library {
             if self.field::<u64>(&key, "added").is_none() {
                 self.set(Section::Tracks, &key, "added", Value::from(now));
             }
+            self.rating_from_file(&key, stars);
             by_path.insert(info.path, id);
         }
         self.rebuild();
@@ -836,6 +839,7 @@ impl Library {
                     id
                 }
             };
+            self.rating_from_file(&format!("track/{id}"), o.rating);
             let here = self.tracks.get(&id).is_some_and(|t| !t.info.path.is_empty() && !t.presence.needs_service());
             if here || self.outside.contains_key(&id) {
                 // Its file in `Music/`, or another copy, plays it.
@@ -1011,6 +1015,16 @@ impl Library {
     /// The song whose file has this path below `Music/`.
     pub fn paths(&self) -> HashMap<String, String> {
         self.tracks.values().filter(|t| !t.info.path.is_empty()).map(|t| (t.info.path.clone(), t.id.clone())).collect()
+    }
+
+    /// Stars read from a song's file become its rating only while the catalogue has none: a
+    /// rating given in MusicCraft, zero included, is never replaced by a tag.
+    fn rating_from_file(&mut self, key: &str, stars: Option<u8>) {
+        if let Some(stars) = stars.filter(|s| (1..=5).contains(s))
+            && self.field::<u8>(key, "rating").is_none()
+        {
+            self.set(Section::Activity, key, "rating", Value::from(stars));
+        }
     }
 
     /// Takes in what another program knew about songs. The person's own stars and love in this
@@ -1243,6 +1257,28 @@ mod tests {
             assert_eq!(lib.playlists()[0].name, "Mix 2");
         }
         assert!(!a.refresh(), "nothing changed since");
+    }
+
+    /// Stars in a file become the song's rating while it has none; a rating given in MusicCraft,
+    /// zero included, is never replaced by the file's at a later scan.
+    #[test]
+    fn a_file_rating_never_replaces_the_catalogue() {
+        let (shared, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut a = open(shared.path(), local.path(), "aaa");
+        let rated = |path: &str, size: u64, stars: u8| {
+            let mut s = found(&[(path, size)]);
+            s.ratings.insert(path.to_owned(), stars);
+            s
+        };
+        a.apply_scan(rated("1.mp3", 10, 4));
+        let id = a.tracks().next().unwrap().id.clone();
+        assert_eq!(a.track(&id).unwrap().rating, 4);
+        a.set_rating(&id, 2).unwrap();
+        a.apply_scan(rated("1.mp3", 11, 5));
+        assert_eq!(a.track(&id).unwrap().rating, 2);
+        a.set_rating(&id, 0).unwrap();
+        a.apply_scan(rated("1.mp3", 12, 5));
+        assert_eq!(a.track(&id).unwrap().rating, 0, "a rating taken away stays away");
     }
 
     /// A value written after seeing another computer's value wins over it, even when that
