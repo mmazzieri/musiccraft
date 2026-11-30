@@ -236,10 +236,15 @@ impl App {
         let Some(track) = self.engine.library().and_then(|l| l.track(id)).cloned() else { return };
         let playing = self.engine.now().item.is_some_and(|n| n == Item::local(id));
         let r = ui.interact(cell, ui.scope_id().with(("song", id)), Sense::click());
-        // Focus given out of sight is lost, so it waits for the album to be brought into view.
-        if self.focus_song.as_deref() == Some(id) && ui.is_rect_visible(cell) {
-            self.focus_song = None;
-            r.request_focus();
+        // Focus given out of sight is lost, so the song is brought into view first; in a long
+        // album it may be below the part of the album that is.
+        if self.focus_song.as_deref() == Some(id) {
+            if ui.is_rect_visible(cell) {
+                self.focus_song = None;
+                r.request_focus();
+            } else {
+                ui.scroll_to_rect(cell, None);
+            }
         }
         r.widget_info(|| {
             egui::WidgetInfo::selected(
