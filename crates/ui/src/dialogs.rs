@@ -475,7 +475,7 @@ fn body(app: &mut App, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         Dialog::NotAdded => not_added(app, ui),
         Dialog::About => {
             ui.heading("MusicCraft");
-            ui.label(app.lang.f("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label(app.lang.f("Version {}", crate::version()));
             ui.label(app.lang.t("A music library and player for your files, servers, radio and subscriptions."));
             ui.label(egui::RichText::new("© 2026 Mauro Mazzieri · MIT OR Apache-2.0").color(weak));
             ui.label(

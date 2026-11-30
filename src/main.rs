@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--theme" => options.theme = value()?,
             "--language" => options.language = value()?,
             "--version" | "-V" => {
-                println!("MusicCraft {}", env!("CARGO_PKG_VERSION"));
+                println!("MusicCraft {}", musiccraft_ui::version());
                 return Ok(());
             }
             "--help" | "-h" => {
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let shot = options.screenshot.is_some();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("MusicCraft")
+        .with_title(format!("MusicCraft {}", musiccraft_ui::version()))
         .with_app_id(APP_ID)
         .with_icon(egui::IconData { rgba: ICON.to_vec(), width: 64, height: 64 })
         .with_inner_size([1180.0, 760.0])
