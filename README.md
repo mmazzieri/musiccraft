@@ -15,7 +15,7 @@ it: songs, play counts, ratings and playlists are merged, not overwritten.
 
 ![Choosing the service in use](docs/images/services.png)
 
-> **Status:** 1.0, the first release. Spotify is built from its public documentation and tested against a
+> **Status:** 1.1. Spotify is built from its public documentation and tested against a
 > local stand-in, not against the live service. The rest of this page says what else is missing.
 
 MusicCraft is an independent community project in the style of the Craft apps. It is not an official Craft
@@ -116,8 +116,9 @@ Each [release](https://github.com/mmazzieri/musiccraft/releases) has these files
 | Fedora, openSUSE, RHEL | `musiccraft-<version>-linux-<arch>.rpm` |
 | Any Linux with glibc 2.35 or newer | `musiccraft-<version>-linux-<arch>.tar.gz` |
 
-The files are not signed yet. Windows may ask for a confirmation the first time. On macOS open the app once,
-close the warning, then choose **System Settings › Privacy & Security › Open Anyway**.
+From 1.1.0 on, the macOS app is signed and notarized, and the Windows programs and the MSI are signed, with the publisher name
+"Open Source Developer Mauro Mazzieri"; SmartScreen may still ask for a confirmation the first time until the
+certificate is well known.
 
 ## Build
 
