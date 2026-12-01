@@ -15,7 +15,7 @@ it: songs, play counts, ratings and playlists are merged, not overwritten.
 
 ![Choosing the service in use](docs/images/services.png)
 
-> **Status:** 1.0, the first release. Spotify is built from its public documentation and tested against a
+> **Status:** 1.1. Spotify is built from its public documentation and tested against a
 > local stand-in, not against the live service. The rest of this page says what else is missing.
 
 MusicCraft is an independent community project in the style of the Craft apps. It is not an official Craft
