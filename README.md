@@ -116,8 +116,9 @@ Each [release](https://github.com/mmazzieri/musiccraft/releases) has these files
 | Fedora, openSUSE, RHEL | `musiccraft-<version>-linux-<arch>.rpm` |
 | Any Linux with glibc 2.35 or newer | `musiccraft-<version>-linux-<arch>.tar.gz` |
 
-The files are not signed yet. Windows may ask for a confirmation the first time. On macOS open the app once,
-close the warning, then choose **System Settings › Privacy & Security › Open Anyway**.
+The macOS app is signed and notarized. The Windows programs and the MSI are signed, with the publisher name
+"Open Source Developer Mauro Mazzieri"; SmartScreen may still ask for a confirmation the first time until the
+certificate is well known.
 
 ## Build
 
