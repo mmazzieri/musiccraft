@@ -73,7 +73,7 @@ pub fn search(ep: &Endpoints, artist: &str, album: &str) -> Result<Vec<Candidate
     let limit = MAX_CANDIDATES.to_string();
     q.extend_pairs([("query", query.as_str()), ("fmt", "json"), ("limit", limit.as_str())]);
     let address = format!("{}/release-group/?{}", ep.search, q.finish());
-    let v = http::json(call(ep, &address)?)?;
+    let v = http::json(call(ep, &address, Site::Search)?)?;
     let list = v.get("release-groups").and_then(Value::as_array).cloned().unwrap_or_default();
     // Without the count, the list may be partial.
     let count = v
@@ -109,7 +109,7 @@ pub fn front(ep: &Endpoints, id: &str) -> Result<Option<Vec<u8>>, ServiceError> 
     }
     let mut address = format!("{}/release-group/{id}/front-500", ep.covers);
     for _ in 0..=MAX_HOPS {
-        let mut response = call(ep, &address)?;
+        let mut response = call(ep, &address, Site::Picture)?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             let next = response.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("").to_owned();
@@ -145,9 +145,18 @@ pub fn is_picture(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8, 0xFF]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
 }
 
+/// Which service a request is for: each goes only to its own sites.
+#[derive(Clone, Copy)]
+enum Site {
+    /// MusicBrainz's web service.
+    Search,
+    /// The Cover Art Archive, or a host it sends a picture from.
+    Picture,
+}
+
 /// One request, after the pause the services ask for, to an address they allow.
-fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
-    if !allowed(ep, address) {
+fn call(ep: &Endpoints, address: &str, site: Site) -> Result<http::Response, ServiceError> {
+    if !allowed(ep, address, site) {
         return Err(ServiceError::Answer("the cover is on a site that is not allowed".to_owned()));
     }
     // MusicBrainz answers 503 when it is busy, often: a few more tries, further apart.
@@ -168,13 +177,17 @@ fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
     Err(ServiceError::Network("the service is busy".to_owned()))
 }
 
-fn allowed(ep: &Endpoints, address: &str) -> bool {
+fn allowed(ep: &Endpoints, address: &str, site: Site) -> bool {
     let Ok(u) = url::Url::parse(address) else { return false };
     let scheme = u.scheme() == "https" || (ep.plain && u.scheme() == "http");
-    let ours =
-        [&ep.search, &ep.covers].iter().any(|base| url::Url::parse(base).is_ok_and(|b| b.origin() == u.origin()));
+    let base = match site {
+        Site::Search => &ep.search,
+        Site::Picture => &ep.covers,
+    };
+    let ours = url::Url::parse(base).is_ok_and(|b| b.origin() == u.origin());
     let host = u.host_str().unwrap_or("");
-    let listed = ep.hosts.iter().any(|h| host == h || host.ends_with(&format!(".{h}")));
+    let listed =
+        matches!(site, Site::Picture) && ep.hosts.iter().any(|h| host == h || host.ends_with(&format!(".{h}")));
     scheme && (ours || listed)
 }
 
@@ -310,11 +323,16 @@ mod tests {
         assert!(front(&ep, "0a1b-22").is_err());
         assert_eq!(front(&ep, "../../etc").unwrap(), None);
         assert_eq!(seen.lock().unwrap().len(), 1);
-        assert!(!allowed(&Endpoints::default(), "http://coverartarchive.org/x"), "plain http");
-        assert!(allowed(&Endpoints::default(), "https://ia800.us.archive.org/x.jpg"));
-        assert!(!allowed(&Endpoints::default(), "https://archive.org.example/x.jpg"));
-        assert!(!allowed(&Endpoints::default(), "https://coverartarchive.org.example/x.jpg"), "a look-alike host");
-        assert!(!allowed(&Endpoints::default(), "https://musicbrainz.org.example/ws/2"));
+        let d = Endpoints::default();
+        let picture = |a: &str| allowed(&d, a, Site::Picture);
+        assert!(!picture("http://coverartarchive.org/x"), "plain http");
+        assert!(picture("https://ia800.us.archive.org/x.jpg"));
+        assert!(!picture("https://archive.org.example/x.jpg"));
+        assert!(!picture("https://coverartarchive.org.example/x.jpg"), "a look-alike host");
+        assert!(!picture("https://musicbrainz.org/x.jpg"), "a picture never comes from the search service");
+        assert!(allowed(&d, "https://musicbrainz.org/ws/2/release-group", Site::Search));
+        assert!(!allowed(&d, "https://musicbrainz.org.example/ws/2", Site::Search));
+        assert!(!allowed(&d, "https://archive.org/ws/2", Site::Search), "a search goes only to MusicBrainz");
     }
 
     /// What comes back must be a picture.
