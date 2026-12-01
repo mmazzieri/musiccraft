@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::header::picture;
 use crate::i18n::time;
 use crate::icons::{self, Icon};
-use crate::table::cell_text;
+use crate::table::{cell_text, small_stars};
 use crate::theme::{ROW, TILE, place, tokens};
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use musiccraft_engine::{Command, ShuffleMode};
@@ -251,7 +251,7 @@ impl App {
                 egui::Role::ListItem,
                 true,
                 playing,
-                format!("{}, {}", track.info.title, time(track.info.duration_ms)),
+                self.with_stars(format!("{}, {}", track.info.title, time(track.info.duration_ms)), track.rating),
             )
         });
         if r.hovered() {
@@ -269,7 +269,8 @@ impl App {
             cell_text(ui, number, &n.to_string(), t.weak, true, 13.0);
         }
         let clock = Rect::from_min_max(pos2(cell.right() - 54.0, cell.top()), cell.max);
-        let mut name = Rect::from_min_max(pos2(number.right(), cell.top()), pos2(clock.left(), cell.bottom()));
+        let stars = small_stars(ui, clock.left(), cell.center().y, track.rating, t.star);
+        let mut name = Rect::from_min_max(pos2(number.right(), cell.top()), pos2(clock.left() - stars, cell.bottom()));
         if track.loved {
             name.max.x -= 18.0;
             let at = Rect::from_center_size(pos2(name.right() + 8.0, cell.center().y), Vec2::splat(12.0));

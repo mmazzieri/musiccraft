@@ -299,3 +299,30 @@ fn a_search_hiding_the_song_is_cleared_only_when_asked() {
         .expect("the row of the song is drawn");
     assert!(row.accesskit_node().is_selected().unwrap_or(false));
 }
+
+/// The album page has no rating column, so a rated song shows its stars beside its time, and
+/// says them; a song without a rating says none.
+#[test]
+fn an_album_shows_the_stars_of_its_songs() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (key, rated, plain) = {
+        let lib = h.state().engine.library().unwrap();
+        let album = musiccraft_library::query::albums(lib.tracks()).into_iter().find(|a| a.tracks.len() > 1).unwrap();
+        let title = |id: &str| lib.track(id).unwrap().info.title.clone();
+        (album.key.clone(), album.tracks[0].clone(), (album.tracks[1].clone(), title(&album.tracks[1])))
+    };
+    h.state_mut().cmd(musiccraft_engine::Command::Rate { ids: vec![rated.clone()], stars: 4 });
+    h.state_mut().cmd(musiccraft_engine::Command::Rate { ids: vec![plain.0.clone()], stars: 0 });
+    let title = h.state().engine.library().unwrap().track(&rated).unwrap().info.title.clone();
+    h.state_mut().open_album = Some(key);
+    h.run_steps(4);
+    let label = |h: &Harness<'_, App>, title: &str| {
+        h.query_all_by_role(Role::ListItem)
+            .filter_map(|n| n.accesskit_node().label())
+            .find(|l| l.starts_with(title))
+            .unwrap_or_default()
+    };
+    assert!(label(&h, &title).ends_with("4 stars"), "{:?}", label(&h, &title));
+    assert!(!label(&h, &plain.1).contains("star"), "{:?}", label(&h, &plain.1));
+}

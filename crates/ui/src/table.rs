@@ -587,6 +587,17 @@ fn focus_ring(ui: &Ui, rect: Rect, r: &egui::Response) {
     }
 }
 
+/// The stars of a rating, drawn small and ending at `right`, for lists that have no rating
+/// column. Returns the width they take; nothing is drawn for a song without a rating.
+pub(crate) fn small_stars(ui: &Ui, right: f32, y: f32, stars: u8, color: Color32) -> f32 {
+    let n = stars.min(5);
+    for k in 0..n {
+        let x = right - 6.0 - f32::from(k) * 11.0;
+        icons::draw(ui.painter(), Rect::from_center_size(pos2(x, y), vec2(10.0, 10.0)), Icon::StarFull, color);
+    }
+    if n == 0 { 0.0 } else { f32::from(n) * 11.0 + 4.0 }
+}
+
 /// One line of text in a cell, cut with an ellipsis.
 pub fn cell_text(ui: &Ui, cell: Rect, text: &str, color: Color32, right: bool, size: f32) {
     if text.is_empty() {
