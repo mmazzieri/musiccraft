@@ -11,7 +11,7 @@ use crate::http::{self, text};
 use serde_json::Value;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The largest cover taken.
@@ -163,11 +163,14 @@ fn call(ep: &Endpoints, address: &str, site: Site) -> Result<http::Response, Ser
     let mut pause = Duration::ZERO;
     for _ in 0..BUSY_TRIES {
         std::thread::sleep(pause);
-        wait_turn();
+        let mut turn = wait_turn();
         if ep.stop.load(Ordering::SeqCst) {
             return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
         }
-        let response = agent().get(address).header("User-Agent", AGENT).call().map_err(http::network)?;
+        let response = agent().get(address).header("User-Agent", AGENT).call();
+        *turn = Some(Instant::now());
+        drop(turn);
+        let response = response.map_err(http::network)?;
         if response.status().as_u16() != 503 {
             return Ok(response);
         }
@@ -204,13 +207,15 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
-/// Waits until a request may go, and books it at the moment the wait ends: the next one is
-/// paced from when this one really went, however late the wait ended.
-fn wait_turn() {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+/// The moment the last request was answered, held while a request is on its way.
+static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Waits until a request may go, and holds the turn: the caller writes when its request ended,
+/// answered or not, so the next one is paced from then.
+fn wait_turn() -> MutexGuard<'static, Option<Instant>> {
+    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     std::thread::sleep(wait_after(*last, Instant::now()));
-    *last = Some(Instant::now());
+    last
 }
 
 /// The pause that keeps requests [`PACE`] apart.
