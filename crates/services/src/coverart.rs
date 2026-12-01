@@ -162,9 +162,8 @@ fn call(ep: &Endpoints, address: &str, site: Site) -> Result<http::Response, Ser
     // MusicBrainz answers 503 when it is busy, often: a few more tries, further apart.
     let mut pause = Duration::ZERO;
     for _ in 0..BUSY_TRIES {
-        // The turn is booked after the pause, so that it matches when the request goes.
         std::thread::sleep(pause);
-        std::thread::sleep(take_turn(Instant::now()));
+        wait_turn();
         if ep.stop.load(Ordering::SeqCst) {
             return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
         }
@@ -205,13 +204,13 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
-/// How long to wait before a request made at `now`, and books the turn.
-fn take_turn(now: Instant) -> Duration {
+/// Waits until a request may go, and books it at the moment the wait ends: the next one is
+/// paced from when this one really went, however late the wait ended.
+fn wait_turn() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    let wait = wait_after(*last, now);
-    *last = Some(now + wait);
-    wait
+    std::thread::sleep(wait_after(*last, Instant::now()));
+    *last = Some(Instant::now());
 }
 
 /// The pause that keeps requests [`PACE`] apart.

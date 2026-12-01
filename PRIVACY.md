@@ -20,6 +20,6 @@ MusicCraft has no account of its own, no telemetry and no update check.
   Archive (coverartarchive.org, whose pictures are served by archive.org) is asked for its front cover. At
   most one request a second goes out, with the program's name and version. Found covers, and the albums that
   have none, are kept in this computer's data folder (`covers`), so an album is asked about once; an album
-  without a cover is asked about again after 30 days. Turning the setting off stops every request that has
-  not started yet; one already connecting at that moment still completes. Nothing else about you or your
+  without a cover is asked about again after 30 days. Once the setting is off no new request is made; a
+  request already on its way at that moment may still reach the service. Nothing else about you or your
   library is sent.

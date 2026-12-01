@@ -1653,8 +1653,13 @@ impl Engine {
                 self.change_settings(|s| s.set_shuffle_mode(mode));
             }
             Command::WebCovers { on } => {
-                self.change_settings(|s| s.web_covers = on);
+                // Stopped first, so that nothing more goes out while the setting is written.
+                self.settings.web_covers = on;
                 self.art.forget_all();
+                // A choice that is not kept would come back at the next start: say so.
+                if self.use_secrets {
+                    self.settings.save(&self.dir).map_err(|e| format!("The settings could not be saved: {e}"))?;
+                }
             }
             Command::SaveCover { id } => {
                 let dir = self.dir.clone();
