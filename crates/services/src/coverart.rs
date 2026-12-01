@@ -366,7 +366,12 @@ mod tests {
             }
         });
         assert!(search(&no_count, "John Coltrane", "Blue Train").is_err(), "a list without its count");
+        // Turned off while the request waits its turn: it never goes out.
+        let waiting = ep.clone();
+        let asked = std::thread::spawn(move || front(&waiting, "0a1b-22"));
+        std::thread::sleep(PACE / 4);
         ep.stop.store(true, Ordering::SeqCst);
+        assert!(asked.join().unwrap().is_err());
         assert!(front(&ep, "0a1b-22").is_err());
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
