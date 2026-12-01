@@ -132,11 +132,9 @@ pub fn front(ep: &Endpoints, id: &str) -> Result<Option<Vec<u8>>, ServiceError> 
     Err(ServiceError::Answer("the cover moved too many times".to_owned()))
 }
 
-/// A JPEG, PNG or WebP picture, by its own bytes.
+/// A JPEG or PNG picture, by its own bytes: the kinds the program can show.
 pub fn is_picture(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || (bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
 }
 
 /// One request, after the pause the services ask for, to an address they allow.

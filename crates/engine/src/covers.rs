@@ -72,13 +72,14 @@ impl Lookup {
             return Ok(None);
         };
         match front(id)? {
-            // Only a picture that can be shown is kept.
+            // Only a picture that can be shown is kept; a broken one is a failure, asked again later.
             Some(bytes) if shows(&bytes) => {
                 keep(&stem.with_extension("img"), &bytes);
                 std::fs::remove_file(&none).ok();
                 Ok(Some(bytes))
             }
-            _ => {
+            Some(_) => Err(ServiceError::Answer("the cover is not a picture that can be shown".to_owned())),
+            None => {
                 keep(&none, b"");
                 Ok(None)
             }
@@ -177,16 +178,10 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Puts the cover found on the web in the album's folder, beside its songs, as `cover.jpg` (or
-/// `.png`, `.webp`). An existing file is never replaced.
+/// `.png`). An existing file is never replaced.
 pub fn save_beside(lookup: &Lookup, folder: &Path) -> Result<PathBuf, String> {
     let bytes = lookup.cached().ok_or("No cover was found on the web for this album")?;
-    let ext = if bytes.starts_with(b"\x89PNG") {
-        "png"
-    } else if bytes.get(8..12) == Some(b"WEBP") {
-        "webp"
-    } else {
-        "jpg"
-    };
+    let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
     for name in ["cover.jpg", "cover.png", "cover.webp", "folder.jpg", "front.jpg"] {
         if folder.join(name).exists() {
             return Err("The album folder already has a cover".to_owned());
@@ -248,8 +243,7 @@ mod tests {
         let down = |_: &str, _: &str| Err(ServiceError::Network("down".into()));
         assert!(l.find_with(down, |_| Ok(Some(jpeg.clone()))).is_err());
         let broken = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
-        assert_eq!(l.find_with(search, |_| Ok(Some(broken))).unwrap(), None, "not a picture that shows");
-        std::fs::remove_dir_all(dir.path().join("covers")).unwrap();
+        assert!(l.find_with(search, |_| Ok(Some(broken))).is_err(), "not a picture that shows");
         assert_eq!(l.find_with(search, |_| Ok(Some(jpeg.clone()))).unwrap(), Some(jpeg.clone()));
         assert_eq!(l.find_with(search, |_| Ok(None)).unwrap(), Some(jpeg.clone()));
         assert_eq!(asked.get(), 2);
