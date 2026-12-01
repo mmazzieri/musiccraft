@@ -29,14 +29,21 @@ impl Lookup {
         self.dir.join("covers").join(key(&self.artist, &self.album))
     }
 
-    /// The cover found earlier, if any.
+    /// The cover found earlier, if any. One that cannot be shown is put away, so that it is looked
+    /// up again.
     pub fn cached(&self) -> Option<Vec<u8>> {
-        read_capped(&self.stem().with_extension("img"))
+        let path = self.stem().with_extension("img");
+        let bytes = read_capped(&path)?;
+        if shows(&bytes) {
+            return Some(bytes);
+        }
+        std::fs::remove_file(&path).ok();
+        None
     }
 
-    /// The cover, from the data folder or else from the web. `None` when there is none, or the
-    /// services could not be reached.
-    pub fn find(&self, ep: &Endpoints) -> Option<Vec<u8>> {
+    /// The cover, from the data folder or else from the web; `None` when the album has none. An
+    /// error, when the services could not be reached, is not kept: the album is asked about again.
+    pub fn find(&self, ep: &Endpoints) -> Result<Option<Vec<u8>>, ServiceError> {
         self.find_with(|a, b| coverart::search(ep, a, b), |id| coverart::front(ep, id))
     }
 
@@ -44,9 +51,9 @@ impl Lookup {
         &self,
         search: impl FnOnce(&str, &str) -> Result<Vec<Candidate>, ServiceError>,
         front: impl FnOnce(&str) -> Result<Option<Vec<u8>>, ServiceError>,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
         if let Some(bytes) = self.cached() {
-            return Some(bytes);
+            return Ok(Some(bytes));
         }
         let stem = self.stem();
         let none = stem.with_extension("none");
@@ -55,24 +62,25 @@ impl Lookup {
             SystemTime::now().duration_since(age).ok().map(|d| d < FORGET_MISSING)
         };
         if fresh(&none) == Some(true) {
-            return None;
+            return Ok(None);
         }
         let artist = first_artist(&self.artist).to_owned();
         let album = without_disc(&self.album);
-        let found = search(&artist, &album).ok()?;
+        let found = search(&artist, &album)?;
         let Some(id) = clear_match(&found, &self.artist, &self.album) else {
             keep(&none, b"");
-            return None;
+            return Ok(None);
         };
-        match front(id).ok()? {
-            Some(bytes) => {
+        match front(id)? {
+            // Only a picture that can be shown is kept.
+            Some(bytes) if shows(&bytes) => {
                 keep(&stem.with_extension("img"), &bytes);
                 std::fs::remove_file(&none).ok();
-                Some(bytes)
+                Ok(Some(bytes))
             }
-            None => {
+            _ => {
                 keep(&none, b"");
-                None
+                Ok(None)
             }
         }
     }
@@ -156,6 +164,10 @@ fn keep(path: &Path, bytes: &[u8]) {
     }
 }
 
+fn shows(bytes: &[u8]) -> bool {
+    coverart::is_picture(bytes) && crate::art::decode(bytes).is_some()
+}
+
 fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > MAX_PICTURE {
@@ -199,7 +211,13 @@ mod tests {
         Candidate { id: id.into(), title: title.into(), artist: artist.into() }
     }
 
-    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+    /// A real picture, two pixels by two.
+    fn jpeg() -> Vec<u8> {
+        let mut out = Vec::new();
+        let img = image::RgbImage::from_pixel(2, 2, image::Rgb([200, 40, 40]));
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).unwrap();
+        out
+    }
 
     /// The same names, written differently, are a match; another album, another artist or two
     /// albums with the same names are not.
@@ -226,16 +244,20 @@ mod tests {
             asked.set(asked.get() + 1);
             Ok(vec![c("a", "Mare d'inverno", "Lia Rossi")])
         };
+        let jpeg = jpeg();
         let down = |_: &str, _: &str| Err(ServiceError::Network("down".into()));
-        assert_eq!(l.find_with(down, |_| Ok(Some(JPEG.to_vec()))), None);
-        assert_eq!(l.find_with(search, |_| Ok(Some(JPEG.to_vec()))).as_deref(), Some(JPEG));
-        assert_eq!(l.find_with(search, |_| Ok(None)).as_deref(), Some(JPEG));
-        assert_eq!(asked.get(), 1);
+        assert!(l.find_with(down, |_| Ok(Some(jpeg.clone()))).is_err());
+        let broken = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        assert_eq!(l.find_with(search, |_| Ok(Some(broken))).unwrap(), None, "not a picture that shows");
+        std::fs::remove_dir_all(dir.path().join("covers")).unwrap();
+        assert_eq!(l.find_with(search, |_| Ok(Some(jpeg.clone()))).unwrap(), Some(jpeg.clone()));
+        assert_eq!(l.find_with(search, |_| Ok(None)).unwrap(), Some(jpeg.clone()));
+        assert_eq!(asked.get(), 2);
 
         let other = Lookup { album: "Altro".into(), ..l.clone() };
-        assert_eq!(other.find_with(search, |_| Ok(Some(JPEG.to_vec()))), None, "no clear match");
-        assert_eq!(other.find_with(search, |_| Ok(Some(JPEG.to_vec()))), None);
-        assert_eq!(asked.get(), 2, "an album without a match is not asked about again");
+        assert_eq!(other.find_with(search, |_| Ok(Some(jpeg.clone()))).unwrap(), None, "no clear match");
+        assert_eq!(other.find_with(search, |_| Ok(Some(jpeg.clone()))).unwrap(), None);
+        assert_eq!(asked.get(), 3, "an album without a match is not asked about again");
     }
 
     /// The cover goes beside the songs only where there is none.
@@ -245,9 +267,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let l = Lookup { artist: "Lia Rossi".into(), album: "Mare".into(), dir: dir.path().into() };
         assert!(save_beside(&l, folder.path()).is_err(), "nothing found yet");
-        keep(&l.stem().with_extension("img"), JPEG);
+        keep(&l.stem().with_extension("img"), &jpeg());
         let saved = save_beside(&l, folder.path()).unwrap();
-        assert_eq!(std::fs::read(&saved).unwrap(), JPEG);
+        assert_eq!(std::fs::read(&saved).unwrap(), jpeg());
         std::fs::write(&saved, b"mine").unwrap();
         assert!(save_beside(&l, folder.path()).is_err());
         assert_eq!(std::fs::read(&saved).unwrap(), b"mine");

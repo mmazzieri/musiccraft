@@ -10,13 +10,16 @@ use crate::ServiceError;
 use crate::http::{self, text};
 use serde_json::Value;
 use std::io::Read;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The largest cover taken.
 const MAX_PICTURE: u64 = 8 * 1024 * 1024;
 /// Redirects followed to reach a picture.
 const MAX_HOPS: usize = 5;
+/// Albums asked for at once; a longer list than this is not taken as a clear answer.
+const MAX_CANDIDATES: usize = 100;
 /// The least time between two requests.
 pub const PACE: Duration = Duration::from_secs(1);
 const AGENT: &str = concat!("MusicCraft/", env!("CARGO_PKG_VERSION"), " ( https://github.com/mmazzieri/musiccraft )");
@@ -32,6 +35,9 @@ pub struct Endpoints {
     pub hosts: Vec<String>,
     /// Whether plain `http` is accepted; only for a stand-in on this computer.
     pub plain: bool,
+    /// Set when the person turns looking on the web off: no request goes out after it, not even
+    /// one that was waiting its turn.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Default for Endpoints {
@@ -41,6 +47,7 @@ impl Default for Endpoints {
             covers: "https://coverartarchive.org".to_owned(),
             hosts: vec!["coverartarchive.org".to_owned(), "archive.org".to_owned()],
             plain: false,
+            stop: Arc::default(),
         }
     }
 }
@@ -54,22 +61,32 @@ pub struct Candidate {
     pub artist: String,
 }
 
-/// Albums whose title and artist match the names, as MusicBrainz ranks them; at most five.
+/// Albums whose title and artist match the names, as MusicBrainz ranks them. When MusicBrainz has
+/// more than can be listed at once, none: a clear match cannot be told from a partial list.
 pub fn search(ep: &Endpoints, artist: &str, album: &str) -> Result<Vec<Candidate>, ServiceError> {
     let quoted = |s: &str| format!("\"{}\"", s.replace(['\\', '"'], " "));
     let query = format!("releasegroup:{} AND artist:{}", quoted(album), quoted(artist));
     let mut q = url::form_urlencoded::Serializer::new(String::new());
-    q.extend_pairs([("query", query.as_str()), ("fmt", "json"), ("limit", "5")]);
+    let limit = MAX_CANDIDATES.to_string();
+    q.extend_pairs([("query", query.as_str()), ("fmt", "json"), ("limit", limit.as_str())]);
     let address = format!("{}/release-group/?{}", ep.search, q.finish());
     let v = http::json(call(ep, &address)?)?;
     let list = v.get("release-groups").and_then(Value::as_array).cloned().unwrap_or_default();
-    Ok(list.iter().take(5).map(candidate).filter(|c| !c.id.is_empty()).collect())
+    let count = v.get("count").and_then(Value::as_u64).unwrap_or(0);
+    if list.len() > MAX_CANDIDATES || usize::try_from(count).map_or(true, |n| n > list.len()) {
+        return Ok(Vec::new());
+    }
+    Ok(list.iter().map(candidate).filter(|c| !c.id.is_empty()).collect())
 }
 
 fn candidate(v: &Value) -> Candidate {
     let credits = v.get("artist-credit").and_then(Value::as_array).cloned().unwrap_or_default();
-    let artist: String =
-        credits.iter().map(|c| format!("{}{}", text(c, "name"), text(c, "joinphrase"))).collect::<String>();
+    // The name as credited, or else the artist's own.
+    let name = |c: &Value| match text(c, "name") {
+        n if n.is_empty() => c.get("artist").map(|a| text(a, "name")).unwrap_or_default(),
+        n => n,
+    };
+    let artist: String = credits.iter().map(|c| format!("{}{}", name(c), text(c, "joinphrase"))).collect();
     Candidate { id: text(v, "id"), title: text(v, "title"), artist: artist.trim().to_owned() }
 }
 
@@ -124,13 +141,17 @@ fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
         return Err(ServiceError::Answer("the cover is on a site that is not allowed".to_owned()));
     }
     std::thread::sleep(take_turn(Instant::now()));
+    if ep.stop.load(Ordering::SeqCst) {
+        return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
+    }
     agent().get(address).header("User-Agent", AGENT).call().map_err(http::network)
 }
 
 fn allowed(ep: &Endpoints, address: &str) -> bool {
     let Ok(u) = url::Url::parse(address) else { return false };
     let scheme = u.scheme() == "https" || (ep.plain && u.scheme() == "http");
-    let ours = [&ep.search, &ep.covers].iter().any(|base| address.starts_with(base.as_str()));
+    let ours =
+        [&ep.search, &ep.covers].iter().any(|base| url::Url::parse(base).is_ok_and(|b| b.origin() == u.origin()));
     let host = u.host_str().unwrap_or("");
     let listed = ep.hosts.iter().any(|h| host == h || host.ends_with(&format!(".{h}")));
     scheme && (ours || listed)
@@ -211,7 +232,13 @@ mod tests {
                 out.write_all(&body).unwrap();
             }
         });
-        let ep = Endpoints { search: format!("{base}/ws/2"), covers: base, hosts: vec![], plain: true };
+        let ep = Endpoints {
+            search: format!("{base}/ws/2"),
+            covers: base,
+            hosts: vec![],
+            plain: true,
+            stop: Arc::default(),
+        };
         (ep, seen)
     }
 
@@ -219,7 +246,7 @@ mod tests {
 
     fn services(path: &str, origin: &str) -> Answer {
         if path.starts_with("/ws/2/release-group/") {
-            let body = r#"{"release-groups":[{"id":"0a1b-22","title":"Blue Train","artist-credit":[{"name":"John Coltrane","joinphrase":""}]}]}"#;
+            let body = r#"{"count":1,"release-groups":[{"id":"0a1b-22","title":"Blue Train","artist-credit":[{"artist":{"name":"John Coltrane"},"joinphrase":""}]}]}"#;
             (200, vec![], body.as_bytes().to_vec())
         } else if path == "/release-group/0a1b-22/front-500" {
             (307, vec![("Location".to_owned(), format!("{origin}/images/front.jpg"))], vec![])
@@ -265,6 +292,8 @@ mod tests {
         assert!(!allowed(&Endpoints::default(), "http://coverartarchive.org/x"), "plain http");
         assert!(allowed(&Endpoints::default(), "https://ia800.us.archive.org/x.jpg"));
         assert!(!allowed(&Endpoints::default(), "https://archive.org.example/x.jpg"));
+        assert!(!allowed(&Endpoints::default(), "https://coverartarchive.org.example/x.jpg"), "a look-alike host");
+        assert!(!allowed(&Endpoints::default(), "https://musicbrainz.org.example/ws/2"));
     }
 
     /// What comes back must be a picture.
@@ -276,6 +305,23 @@ mod tests {
         assert!(front(&ep, "0a1b-22").is_err());
         assert!(is_picture(b"\x89PNG\r\n\x1a\n...."));
         assert!(!is_picture(b"GIF89a"));
+    }
+
+    /// A partial list is no clear answer, and nothing goes out once looking is turned off.
+    #[test]
+    fn partial_lists_and_turning_off() {
+        let (ep, seen) = stand_in(|path, origin| {
+            if path.starts_with("/ws/2/") {
+                let body = r#"{"count":7,"release-groups":[{"id":"0a1b-22","title":"Blue Train","artist-credit":[]}]}"#;
+                (200, vec![], body.as_bytes().to_vec())
+            } else {
+                services(path, origin)
+            }
+        });
+        assert!(search(&ep, "John Coltrane", "Blue Train").unwrap().is_empty());
+        ep.stop.store(true, Ordering::SeqCst);
+        assert!(front(&ep, "0a1b-22").is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// Requests close together wait their turn; one after a long pause does not.

@@ -7,12 +7,16 @@ use musiccraft_services::http;
 use musiccraft_services::subsonic::Server;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Side of a kept picture, in pixels.
 pub const SIDE: u32 = 320;
 const KEEP: usize = 600;
 const WORKERS: usize = 2;
+/// After a failed look-up on the web, the album is asked about again after this long.
+const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Where a picture comes from.
 #[derive(Clone)]
@@ -35,6 +39,8 @@ pub struct Picture {
 enum Slot {
     Waiting,
     Done(Option<Arc<Picture>>),
+    /// The web could not be reached; asked again from this moment.
+    Failed(Instant),
 }
 
 #[derive(Default)]
@@ -50,6 +56,8 @@ struct Inner {
     web_started: bool,
     /// Grows when everything is forgotten; work started before brings nothing back.
     epoch: u64,
+    /// Stops the requests of this epoch, even one waiting its turn.
+    stop: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Default)]
@@ -64,10 +72,12 @@ impl Art {
         let clock = inner.clock;
         if let Some((slot, used)) = inner.slots.get_mut(key) {
             *used = clock;
-            return match slot {
-                Slot::Done(p) => p.clone(),
-                Slot::Waiting => None,
-            };
+            match slot {
+                Slot::Done(p) => return p.clone(),
+                Slot::Waiting => return None,
+                Slot::Failed(at) if *at > Instant::now() => return None,
+                Slot::Failed(_) => {}
+            }
         }
         let Some(from) = from() else {
             inner.slots.insert(key.to_owned(), (Slot::Done(None), clock));
@@ -102,6 +112,8 @@ impl Art {
         inner.slots.clear();
         inner.jobs.clear();
         inner.web.clear();
+        inner.stop.store(true, Ordering::SeqCst);
+        inner.stop = Arc::default();
         inner.epoch += 1;
         inner.generation += 1;
     }
@@ -154,19 +166,31 @@ impl Art {
     }
 
     fn work_web(&self) {
-        let ep = Endpoints::default();
         loop {
-            let (key, lookup, epoch) = {
+            let (key, lookup, epoch, stop) = {
                 let mut inner = lock(&self.0.0);
                 loop {
                     match inner.web.pop() {
-                        Some(j) => break j,
+                        Some((k, l, e)) if e == inner.epoch => break (k, l, e, inner.stop.clone()),
+                        Some(_) => {}
                         None => inner = self.0.1.wait(inner).unwrap_or_else(PoisonError::into_inner),
                     }
                 }
             };
-            let picture = lookup.find(&ep).and_then(|b| decode(&b)).map(Arc::new);
-            self.done(key, picture, epoch);
+            let ep = Endpoints { stop, ..Endpoints::default() };
+            match lookup.find(&ep) {
+                Ok(bytes) => self.done(key, bytes.and_then(|b| decode(&b)).map(Arc::new), epoch),
+                Err(_) => self.failed(key, epoch),
+            }
+        }
+    }
+
+    /// Marks a look-up that could not reach the web, to be tried again later.
+    fn failed(&self, key: String, epoch: u64) {
+        let mut inner = lock(&self.0.0);
+        if inner.epoch == epoch {
+            let clock = inner.clock;
+            inner.slots.insert(key, (Slot::Failed(Instant::now() + RETRY), clock));
         }
     }
 
