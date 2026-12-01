@@ -23,6 +23,8 @@ const MAX_CANDIDATES: usize = 100;
 /// Tries of a request the service answers as busy, and the first pause before another.
 const BUSY_TRIES: usize = 4;
 const BUSY_PAUSE: Duration = Duration::from_secs(2);
+/// The longest wait a busy service's Retry-After is followed for, in seconds.
+const MAX_RETRY_AFTER: u64 = 30;
 /// The least time between two requests.
 pub const PACE: Duration = Duration::from_secs(1);
 const AGENT: &str = concat!("MusicCraft/", env!("CARGO_PKG_VERSION"), " ( https://github.com/mmazzieri/musiccraft )");
@@ -167,14 +169,28 @@ fn call(ep: &Endpoints, address: &str, site: Site) -> Result<http::Response, Ser
         if ep.stop.load(Ordering::SeqCst) {
             return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
         }
-        let response = agent().get(address).header("User-Agent", AGENT).call();
+        // The program's name is the agent's own setting, and a search asks for JSON: without
+        // both, MusicBrainz counts the request among those it turns away first when busy.
+        let request = agent().get(address);
+        let response = match site {
+            Site::Search => request.header("Accept", "application/json").call(),
+            Site::Picture => request.call(),
+        };
         *turn = Some(Instant::now());
         drop(turn);
         let response = response.map_err(http::network)?;
         if response.status().as_u16() != 503 {
             return Ok(response);
         }
-        pause = (pause * 2).max(BUSY_PAUSE);
+        // The service may say how long to wait; never more than a while.
+        let asked = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|n| Duration::from_secs(n.min(MAX_RETRY_AFTER)))
+            .unwrap_or_default();
+        pause = (pause * 2).max(BUSY_PAUSE).max(asked);
     }
     Err(ServiceError::Network("the service is busy".to_owned()))
 }
@@ -195,13 +211,14 @@ fn allowed(ep: &Endpoints, address: &str, site: Site) -> bool {
 
 /// Redirects are followed here, one at a time, so that each address is checked.
 fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+    static CLIENT: OnceLock<ureq::Agent> = OnceLock::new();
+    CLIENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .timeout_connect(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
             .max_redirects(0)
+            .user_agent(AGENT)
             .build()
             .into()
     })
@@ -247,19 +264,24 @@ mod tests {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
-                let mut agent = String::new();
+                let (mut agent, mut agents, mut accept) = (String::new(), 0, String::new());
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
                     if line.trim().is_empty() {
                         break;
                     }
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("user-agent:") {
+                    let line = line.to_ascii_lowercase();
+                    if let Some(v) = line.strip_prefix("user-agent:") {
                         agent = v.trim().to_owned();
+                        agents += 1;
+                    }
+                    if let Some(v) = line.strip_prefix("accept:") {
+                        accept = v.trim().to_owned();
                     }
                 }
                 let path = first.split(' ').nth(1).unwrap_or("").to_owned();
-                log.lock().unwrap().push(format!("{path} {agent}"));
+                log.lock().unwrap().push(format!("{path} {agent} agents={agents} accept={accept}"));
                 let (status, headers, body) = answer(&path, &origin);
                 let mut out = stream;
                 write!(out, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n", body.len()).unwrap();
@@ -311,6 +333,9 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen.iter().all(|r| r.contains("musiccraft/") && r.contains("github.com/mmazzieri/musiccraft")));
         assert!(seen.first().is_some_and(|r| r.contains("Coltrane") && r.contains("fmt=json")));
+        // One name, and a search that asks for JSON: MusicBrainz turns other requests away first.
+        assert!(seen.iter().all(|r| r.contains("agents=1")));
+        assert!(seen.first().is_some_and(|r| r.contains("accept=application/json")));
     }
 
     /// A redirect to a site that is not the archive's is not followed, and an id that is not one
