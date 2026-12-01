@@ -8,6 +8,7 @@ use crate::table::{TITLE_ROOM, cell_text, small_stars};
 use crate::theme::{ROW, TILE, place, tokens};
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use musiccraft_engine::{Command, ShuffleMode};
+use musiccraft_library::model::Presence;
 use musiccraft_library::query::Album;
 use musiccraft_library::{Item, Meta};
 
@@ -150,6 +151,18 @@ impl App {
         }
         if ui.button(self.lang.t("Play Shuffled")).clicked() {
             self.play_album(a, true);
+        }
+        // Only a cover found on the web can be saved, and only beside songs that are here.
+        let lib = self.engine.library();
+        let here = a.tracks.iter().find(|id| {
+            lib.and_then(|l| l.track(id)).is_some_and(|t| matches!(t.presence, Presence::Here | Presence::Cloud))
+        });
+        if self.engine.settings.web_covers
+            && let Some(id) = here.cloned()
+            && ui.button(self.lang.t("Save Cover to Album Folder")).clicked()
+        {
+            self.cmd(Command::SaveCover { id });
+            ui.close();
         }
         ui.separator();
         self.item_menu(ui, &items);

@@ -2,6 +2,8 @@
 //!
 //! - [`subsonic`]: personal music servers that speak the Subsonic / OpenSubsonic API.
 //! - [`radio`]: internet radio, with the Radio Browser community directory.
+//! - [`coverart`]: missing album covers from MusicBrainz and the Cover Art Archive, when the
+//!   person turns it on.
 //! - [`spotify`]: the Spotify Web API with the person's own Client ID. MusicCraft does not decode
 //!   Spotify's audio: it plays on a Spotify app, or on Spotify's own Soloist player ([`soloist`])
 //!   when the person has installed it.
@@ -18,6 +20,7 @@
     clippy::unreachable
 )]
 
+pub mod coverart;
 pub mod http;
 pub mod radio;
 pub mod secrets;

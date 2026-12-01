@@ -1,0 +1,289 @@
+//! Album covers looked up on the web, only when the person turns it on: MusicBrainz
+//! (<https://musicbrainz.org>) finds the album, the Cover Art Archive
+//! (<https://coverartarchive.org>) gives its front picture. Both are open to any program; the
+//! pictures are their uploaders', offered for personal use.
+//!
+//! Only the artist's and the album's names are sent. Requests are one a second at most, as
+//! MusicBrainz asks, and carry the program's name, version and web page, nothing of the person.
+
+use crate::ServiceError;
+use crate::http::{self, text};
+use serde_json::Value;
+use std::io::Read;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The largest cover taken.
+const MAX_PICTURE: u64 = 8 * 1024 * 1024;
+/// Redirects followed to reach a picture.
+const MAX_HOPS: usize = 5;
+/// The least time between two requests.
+pub const PACE: Duration = Duration::from_secs(1);
+const AGENT: &str = concat!("MusicCraft/", env!("CARGO_PKG_VERSION"), " ( https://github.com/mmazzieri/musiccraft )");
+
+/// Where the requests go; tests point it at a stand-in.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    /// The MusicBrainz web service, up to `/ws/2`.
+    pub search: String,
+    /// The Cover Art Archive.
+    pub covers: String,
+    /// Hosts a picture may be fetched from, after redirects.
+    pub hosts: Vec<String>,
+    /// Whether plain `http` is accepted; only for a stand-in on this computer.
+    pub plain: bool,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            search: "https://musicbrainz.org/ws/2".to_owned(),
+            covers: "https://coverartarchive.org".to_owned(),
+            hosts: vec!["coverartarchive.org".to_owned(), "archive.org".to_owned()],
+            plain: false,
+        }
+    }
+}
+
+/// An album MusicBrainz lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The release group's id.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+}
+
+/// Albums whose title and artist match the names, as MusicBrainz ranks them; at most five.
+pub fn search(ep: &Endpoints, artist: &str, album: &str) -> Result<Vec<Candidate>, ServiceError> {
+    let quoted = |s: &str| format!("\"{}\"", s.replace(['\\', '"'], " "));
+    let query = format!("releasegroup:{} AND artist:{}", quoted(album), quoted(artist));
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.extend_pairs([("query", query.as_str()), ("fmt", "json"), ("limit", "5")]);
+    let address = format!("{}/release-group/?{}", ep.search, q.finish());
+    let v = http::json(call(ep, &address)?)?;
+    let list = v.get("release-groups").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(list.iter().take(5).map(candidate).filter(|c| !c.id.is_empty()).collect())
+}
+
+fn candidate(v: &Value) -> Candidate {
+    let credits = v.get("artist-credit").and_then(Value::as_array).cloned().unwrap_or_default();
+    let artist: String =
+        credits.iter().map(|c| format!("{}{}", text(c, "name"), text(c, "joinphrase"))).collect::<String>();
+    Candidate { id: text(v, "id"), title: text(v, "title"), artist: artist.trim().to_owned() }
+}
+
+/// The front picture of a release group, about 500 pixels wide; `None` when it has none.
+pub fn front(ep: &Endpoints, id: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Ok(None);
+    }
+    let mut address = format!("{}/release-group/{id}/front-500", ep.covers);
+    for _ in 0..=MAX_HOPS {
+        let mut response = call(ep, &address)?;
+        let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            let next = response.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("").to_owned();
+            address = url::Url::parse(&address)
+                .and_then(|base| base.join(&next))
+                .map(|u| u.to_string())
+                .map_err(|_| ServiceError::Answer("the cover moved to an address that is not understood".to_owned()))?;
+            continue;
+        }
+        if status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            return http::bytes(response).map(|_| None);
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_PICTURE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| ServiceError::Network(e.to_string()))?;
+        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_PICTURE) || !is_picture(&bytes) {
+            return Err(ServiceError::Answer("the cover is not a picture that can be shown".to_owned()));
+        }
+        return Ok(Some(bytes));
+    }
+    Err(ServiceError::Answer("the cover moved too many times".to_owned()))
+}
+
+/// A JPEG, PNG or WebP picture, by its own bytes.
+pub fn is_picture(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+/// One request, after the pause the services ask for, to an address they allow.
+fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
+    if !allowed(ep, address) {
+        return Err(ServiceError::Answer("the cover is on a site that is not allowed".to_owned()));
+    }
+    std::thread::sleep(take_turn(Instant::now()));
+    agent().get(address).header("User-Agent", AGENT).call().map_err(http::network)
+}
+
+fn allowed(ep: &Endpoints, address: &str) -> bool {
+    let Ok(u) = url::Url::parse(address) else { return false };
+    let scheme = u.scheme() == "https" || (ep.plain && u.scheme() == "http");
+    let ours = [&ep.search, &ep.covers].iter().any(|base| address.starts_with(base.as_str()));
+    let host = u.host_str().unwrap_or("");
+    let listed = ep.hosts.iter().any(|h| host == h || host.ends_with(&format!(".{h}")));
+    scheme && (ours || listed)
+}
+
+/// Redirects are followed here, one at a time, so that each address is checked.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .into()
+    })
+}
+
+/// How long to wait before a request made at `now`, and books the turn.
+fn take_turn(now: Instant) -> Duration {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let wait = wait_after(*last, now);
+    *last = Some(now + wait);
+    wait
+}
+
+/// The pause that keeps requests [`PACE`] apart.
+fn wait_after(last: Option<Instant>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |l| (l + PACE).saturating_duration_since(now))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    type Seen = Arc<Mutex<Vec<String>>>;
+    /// Status, headers and body.
+    type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+
+    /// A stand-in for both services on this computer: answers each path with what `answer` gives,
+    /// and keeps the request lines and agents it saw.
+    fn stand_in(answer: fn(&str, &str) -> Answer) -> (Endpoints, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        let origin = base.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut agent = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("user-agent:") {
+                        agent = v.trim().to_owned();
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or("").to_owned();
+                log.lock().unwrap().push(format!("{path} {agent}"));
+                let (status, headers, body) = answer(&path, &origin);
+                let mut out = stream;
+                write!(out, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n", body.len()).unwrap();
+                for (k, v) in headers {
+                    write!(out, "{k}: {v}\r\n").unwrap();
+                }
+                write!(out, "\r\n").unwrap();
+                out.write_all(&body).unwrap();
+            }
+        });
+        let ep = Endpoints { search: format!("{base}/ws/2"), covers: base, hosts: vec![], plain: true };
+        (ep, seen)
+    }
+
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0];
+
+    fn services(path: &str, origin: &str) -> Answer {
+        if path.starts_with("/ws/2/release-group/") {
+            let body = r#"{"release-groups":[{"id":"0a1b-22","title":"Blue Train","artist-credit":[{"name":"John Coltrane","joinphrase":""}]}]}"#;
+            (200, vec![], body.as_bytes().to_vec())
+        } else if path == "/release-group/0a1b-22/front-500" {
+            (307, vec![("Location".to_owned(), format!("{origin}/images/front.jpg"))], vec![])
+        } else if path == "/images/front.jpg" {
+            (200, vec![], JPEG.to_vec())
+        } else if path.starts_with("/release-group/") {
+            (404, vec![], vec![])
+        } else {
+            (307, vec![("Location".to_owned(), "https://elsewhere.example/x.jpg".to_owned())], vec![])
+        }
+    }
+
+    /// The album is found by its names, its front picture is followed through the redirect, and
+    /// every request says which program asks and nothing else.
+    #[test]
+    fn a_cover_is_found_and_fetched() {
+        let (ep, seen) = stand_in(services);
+        let found = search(&ep, "John Coltrane", "Blue \"Train\"").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Blue Train");
+        assert_eq!(found[0].artist, "John Coltrane");
+        assert_eq!(front(&ep, &found[0].id).unwrap().as_deref(), Some(JPEG));
+        assert_eq!(front(&ep, "ffff").unwrap(), None, "an album without a cover");
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|r| r.contains("musiccraft/") && r.contains("github.com/mmazzieri/musiccraft")));
+        assert!(seen.first().is_some_and(|r| r.contains("Coltrane") && r.contains("fmt=json")));
+    }
+
+    /// A redirect to a site that is not the archive's is not followed, and an id that is not one
+    /// is not asked for.
+    #[test]
+    fn covers_come_only_from_the_archive() {
+        let (ep, seen) = stand_in(|path, origin| {
+            if path.starts_with("/release-group/") {
+                (307, vec![("Location".to_owned(), "https://elsewhere.example/x.jpg".to_owned())], vec![])
+            } else {
+                services(path, origin)
+            }
+        });
+        assert!(front(&ep, "0a1b-22").is_err());
+        assert_eq!(front(&ep, "../../etc").unwrap(), None);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(!allowed(&Endpoints::default(), "http://coverartarchive.org/x"), "plain http");
+        assert!(allowed(&Endpoints::default(), "https://ia800.us.archive.org/x.jpg"));
+        assert!(!allowed(&Endpoints::default(), "https://archive.org.example/x.jpg"));
+    }
+
+    /// What comes back must be a picture.
+    #[test]
+    fn only_pictures_are_taken() {
+        let (ep, _) = stand_in(|path, origin| {
+            if path == "/images/front.jpg" { (200, vec![], b"<html>".to_vec()) } else { services(path, origin) }
+        });
+        assert!(front(&ep, "0a1b-22").is_err());
+        assert!(is_picture(b"\x89PNG\r\n\x1a\n...."));
+        assert!(!is_picture(b"GIF89a"));
+    }
+
+    /// Requests close together wait their turn; one after a long pause does not.
+    #[test]
+    fn requests_keep_their_pace() {
+        let now = Instant::now();
+        assert_eq!(wait_after(None, now), Duration::ZERO);
+        assert!(wait_after(Some(now), now) > Duration::ZERO);
+        assert!(wait_after(Some(now), now + PACE * 2).is_zero());
+    }
+}
