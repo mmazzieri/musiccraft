@@ -24,8 +24,9 @@ pub enum From {
     File(PathBuf),
     Server(Server, String),
     Web(String),
-    /// A song's file, and when it has no picture, the album's cover looked up on the web.
-    Album(PathBuf, Lookup),
+    /// A song's file, if one is here, and when it has no picture, the album's cover looked up on
+    /// the web.
+    Album(Option<PathBuf>, Lookup),
 }
 
 /// A picture as RGBA.
@@ -276,7 +277,8 @@ impl Art {
 
 fn load(from: &From) -> Option<Picture> {
     let bytes = match from {
-        From::File(p) | From::Album(p, _) => {
+        From::Album(None, _) => return None,
+        From::File(p) | From::Album(Some(p), _) => {
             let meta = std::fs::metadata(p).ok()?;
             if musiccraft_library::cloud::online_only(&meta) {
                 return None;

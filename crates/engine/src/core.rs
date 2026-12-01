@@ -1084,12 +1084,19 @@ impl Engine {
                         let file = lib.file(&t.id)?;
                         Some(match web {
                             // Not when a personal server has the album's picture.
-                            Some(dir) if !t.info.album.is_empty() && !served => ArtFrom::Album(file, lookup(t, dir)),
+                            Some(dir) if !t.info.album.is_empty() && !served => {
+                                ArtFrom::Album(Some(file), lookup(t, dir))
+                            }
                             _ => ArtFrom::File(file),
                         })
                     }
                     (None, Some((s, art))) => Some(ArtFrom::Server(s, art)),
-                    (None, None) => None,
+                    // No file of the album here and no server with its picture: its names are
+                    // enough to look it up.
+                    (None, None) => match web {
+                        Some(dir) if !t.info.album.is_empty() => Some(ArtFrom::Album(None, lookup(t, dir))),
+                        _ => None,
+                    },
                 }
             }
             Source::Server { .. } => Some(ArtFrom::Server(server?, meta.art.clone())),
