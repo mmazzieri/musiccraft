@@ -5,7 +5,7 @@ use crate::app::{Action, App, Tab, View};
 use crate::dialogs::Dialog;
 use crate::i18n::time;
 use crate::icons::{self, Icon};
-use crate::table::cell_text;
+use crate::table::{TITLE_ROOM, cell_text, small_stars};
 use crate::theme::{chosen, place, tokens};
 use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use musiccraft_engine::core::{next_repeat, next_shuffle};
@@ -508,14 +508,14 @@ impl App {
             r.request_focus();
         }
         let state = if current { self.lang.t("playing") } else { "" };
-        r.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::ListItem,
-                true,
-                current,
-                format!("{}, {} {state}", meta.title, meta.artist),
-            )
-        });
+        let stars = match item.source {
+            musiccraft_library::Source::Local => {
+                self.engine.library().and_then(|l| l.track(&item.id)).map_or(0, |t| t.rating)
+            }
+            _ => 0,
+        };
+        let label = self.with_stars(format!("{}, {}", meta.title, meta.artist), stars);
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, current, format!("{label} {state}")));
         if r.hovered() {
             ui.painter().rect_filled(rect, 5.0, t.row_hover);
         }
@@ -538,7 +538,11 @@ impl App {
             _ => t.text,
         };
         cell_text(ui, half(0.0), &meta.title, color, false, 14.0);
-        cell_text(ui, half(1.0), &meta.artist, t.weak, false, 12.5);
+        let line = half(1.0);
+        let room = line.width() > TITLE_ROOM + 64.0;
+        let used = if room { small_stars(ui, line.right() - 4.0, line.center().y, stars, t.star) } else { 0.0 };
+        let line = Rect::from_min_max(line.min, pos2(line.right() - used, line.bottom()));
+        cell_text(ui, line, &meta.artist, t.weak, false, 12.5);
         if r.double_clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             self.cmd(Command::QueueGo { index: i });
         }

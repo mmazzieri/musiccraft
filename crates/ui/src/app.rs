@@ -498,6 +498,15 @@ impl App {
     }
 
     /// A message in the status line that is not an error.
+    /// A song's spoken name with its stars, for lists that show them small.
+    pub(crate) fn with_stars(&self, label: String, stars: u8) -> String {
+        if stars == 0 {
+            label
+        } else {
+            format!("{label}, {}", self.lang.n(usize::from(stars.min(5)), "{} star", "{} stars"))
+        }
+    }
+
     fn tell(&mut self, text: &str) {
         self.engine.notices.retain(|n| n.text != text);
         self.engine.notices.push(musiccraft_engine::core::Notice {

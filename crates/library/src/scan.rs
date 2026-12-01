@@ -21,6 +21,8 @@ pub struct ScanResult {
     pub presence: HashMap<String, Presence>,
     /// New or changed records.
     pub read: Vec<Info>,
+    /// Stars another player wrote in the files just read, by path below `Music/`.
+    pub ratings: HashMap<String, u8>,
     /// Files whose name on disk is not in the composed Unicode form the library uses.
     pub aliases: HashMap<String, PathBuf>,
     pub cache: Cache,
@@ -44,6 +46,8 @@ pub struct Outside {
     pub id: Option<String>,
     /// Its tags were read now, not taken from the last scan.
     pub fresh: bool,
+    /// Stars another player wrote in it, when its tags were read now.
+    pub rating: Option<u8>,
     size: u64,
     time: u64,
 }
@@ -112,9 +116,12 @@ pub fn run(music: &Path, known: &HashMap<String, Info>, cache: &Cache, progress:
         } else if old.is_some_and(|o| !o.guessed) && cache.0.get(&f.rel) == Some(&(f.size, f.time)) {
             out.cache.0.insert(f.rel.clone(), (f.size, f.time));
         } else {
-            match crate::tags::read(&f.path, &f.rel) {
-                Ok(info) => {
+            match crate::tags::read_rated(&f.path, &f.rel) {
+                Ok((info, stars)) => {
                     out.cache.0.insert(f.rel.clone(), (f.size, f.time));
+                    if let Some(stars) = stars {
+                        out.ratings.insert(f.rel.clone(), stars);
+                    }
                     out.read.push(info);
                 }
                 Err(e) => {
@@ -176,15 +183,15 @@ pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outsi
         }
         let before = kept.0.get(f.path.to_string_lossy().as_ref());
         let same = before.filter(|b| (b.size, b.time) == (f.size, f.time));
-        let (info, fresh) = match same {
-            Some(b) if f.cloud || !b.info.guessed => (b.info.clone(), false),
+        let (info, fresh, rating) = match same {
+            Some(b) if f.cloud || !b.info.guessed => (b.info.clone(), false, None),
             _ if f.cloud => {
                 let mut info = crate::tags::from_path(&f.rel);
                 info.size = f.size;
-                (info, true)
+                (info, true, None)
             }
-            _ => match crate::tags::read(&f.path, &f.rel) {
-                Ok(info) => (info, true),
+            _ => match crate::tags::read_rated(&f.path, &f.rel) {
+                Ok((info, stars)) => (info, true, stars),
                 Err(e) => {
                     // Its song stays its song until it can be read again.
                     if let Some(b) = before {
@@ -197,7 +204,7 @@ pub fn outside(dirs: &[PathBuf], kept: &Kept, progress: &Progress) -> (Vec<Outsi
         };
         progress.read.fetch_add(usize::from(fresh), Ordering::Relaxed);
         let id = before.map(|b| b.id.clone());
-        out.push(Outside { path: f.path, info, cloud: f.cloud, id, fresh, size: f.size, time: f.time });
+        out.push(Outside { path: f.path, info, cloud: f.cloud, id, fresh, rating, size: f.size, time: f.time });
     }
     (out, failed, carried)
 }

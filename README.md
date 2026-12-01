@@ -23,8 +23,9 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
 
 ## What it does
 
-- **Library**: recently added, artists, albums, songs, genres, search, column browser, love, 0–5 stars, play
-  counts, tag editing written into the files.
+- **Library**: recently added, artists, albums, songs, genres, search, column browser, love, 0–5 stars (taken
+  from the files when another player wrote them there, until you rate the song yourself), play counts, tag
+  editing written into the files.
 - **Lyrics**: the lyrics inside a song's file, shown for the song that is playing (*View › Lyrics*) and
   edited in *Song Information*, written into the file. Nothing is looked up on the internet.
 - **A stable library**: it also holds songs you have no file of. Those play from the *service in use*, and
