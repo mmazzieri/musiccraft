@@ -72,7 +72,11 @@ pub fn search(ep: &Endpoints, artist: &str, album: &str) -> Result<Vec<Candidate
     let address = format!("{}/release-group/?{}", ep.search, q.finish());
     let v = http::json(call(ep, &address)?)?;
     let list = v.get("release-groups").and_then(Value::as_array).cloned().unwrap_or_default();
-    let count = v.get("count").and_then(Value::as_u64).unwrap_or(0);
+    // Without the count, the list may be partial.
+    let count = v
+        .get("count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ServiceError::Answer("MusicBrainz did not say how many albums it found".to_owned()))?;
     if list.len() > MAX_CANDIDATES || usize::try_from(count).map_or(true, |n| n > list.len()) {
         return Ok(Vec::new());
     }
@@ -319,6 +323,14 @@ mod tests {
             }
         });
         assert!(search(&ep, "John Coltrane", "Blue Train").unwrap().is_empty());
+        let (no_count, _) = stand_in(|path, origin| {
+            if path.starts_with("/ws/2/") {
+                (200, vec![], br#"{"release-groups":[{"id":"0a1b-22","title":"Blue Train"}]}"#.to_vec())
+            } else {
+                services(path, origin)
+            }
+        });
+        assert!(search(&no_count, "John Coltrane", "Blue Train").is_err(), "a list without its count");
         ep.stop.store(true, Ordering::SeqCst);
         assert!(front(&ep, "0a1b-22").is_err());
         assert_eq!(seen.lock().unwrap().len(), 1);
