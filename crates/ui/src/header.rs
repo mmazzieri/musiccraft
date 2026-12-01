@@ -339,6 +339,15 @@ impl App {
                 self.lang.f2("Looking at the music folder: {} files, {} read", found, read)
             } else if let Some((done, of)) = self.engine.find_progress() {
                 self.lang.f2("Looking for songs on the service: {} of {}", done, of)
+            } else if let Some(p) = self.engine.cover_progress() {
+                let found = self.lang.f2("{} found, {} without one", p.found, p.missing);
+                let mut line =
+                    format!("{} ({found})", self.lang.f("Looking for covers on the web: {} albums to go", p.waiting));
+                if let Some(why) = &p.failure {
+                    line.push_str(" · ");
+                    line.push_str(&self.lang.f("The last request failed: {}", why));
+                }
+                line
             } else if self.engine.sign_in_page.is_some() {
                 self.lang.t("Waiting for the sign-in in the browser…").to_owned()
             } else {

@@ -58,6 +58,24 @@ struct Inner {
     epoch: u64,
     /// Stops the requests of this epoch, even one waiting its turn.
     stop: Arc<AtomicBool>,
+    /// The look-up the web worker is making.
+    asking: bool,
+    /// Covers found on the web since looking was turned on, and albums the web has none for.
+    found: usize,
+    missing: usize,
+    /// Why the last look-up that failed did.
+    failure: Option<String>,
+}
+
+/// How far looking for covers on the web has gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebProgress {
+    /// Albums still to look up.
+    pub waiting: usize,
+    pub found: usize,
+    pub missing: usize,
+    /// Why the last look-up that could not reach the services failed; it is tried again later.
+    pub failure: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -114,8 +132,24 @@ impl Art {
         inner.web.clear();
         inner.stop.store(true, Ordering::SeqCst);
         inner.stop = Arc::default();
+        inner.found = 0;
+        inner.missing = 0;
+        inner.failure = None;
         inner.epoch += 1;
         inner.generation += 1;
+    }
+
+    /// Albums being looked up on the web, and what came of the others; `None` when nothing is
+    /// waiting.
+    pub fn web_progress(&self) -> Option<WebProgress> {
+        let inner = lock(&self.0.0);
+        let waiting = inner.web.iter().filter(|(_, _, e)| *e == inner.epoch).count() + usize::from(inner.asking);
+        (waiting > 0).then(|| WebProgress {
+            waiting,
+            found: inner.found,
+            missing: inner.missing,
+            failure: inner.failure.clone(),
+        })
     }
 
     /// Grows when a picture arrives.
@@ -171,14 +205,32 @@ impl Art {
                 let mut inner = lock(&self.0.0);
                 loop {
                     match inner.web.pop() {
-                        Some((k, l, e)) if e == inner.epoch => break (k, l, e, inner.stop.clone()),
+                        Some((k, l, e)) if e == inner.epoch => {
+                            inner.asking = true;
+                            break (k, l, e, inner.stop.clone());
+                        }
                         Some(_) => {}
                         None => inner = self.0.1.wait(inner).unwrap_or_else(PoisonError::into_inner),
                     }
                 }
             };
             let ep = Endpoints { stop, ..Endpoints::default() };
-            match lookup.find(&ep) {
+            let found = lookup.find(&ep);
+            {
+                let mut inner = lock(&self.0.0);
+                inner.asking = false;
+                if inner.epoch == epoch {
+                    match &found {
+                        Ok(Some(_)) => inner.found += 1,
+                        Ok(None) => inner.missing += 1,
+                        Err(e) => {
+                            // Shown in the window's status line.
+                            inner.failure = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            match found {
                 Ok(bytes) => self.done(key, bytes.and_then(|b| decode(&b)).map(Arc::new), epoch),
                 Err(_) => self.failed(key, epoch),
             }

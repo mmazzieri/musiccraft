@@ -841,6 +841,11 @@ impl Engine {
     }
 
     /// Files searched, of how many, by the search of the library under way.
+    /// Covers being looked up on the web: albums waiting, found and not found.
+    pub fn cover_progress(&self) -> Option<crate::art::WebProgress> {
+        self.art.web_progress()
+    }
+
     pub fn find_progress(&self) -> Option<(usize, usize)> {
         self.find.as_ref().map(|p| (p.read.load(Ordering::Relaxed), self.find_total))
     }

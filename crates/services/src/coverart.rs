@@ -20,6 +20,9 @@ const MAX_PICTURE: u64 = 8 * 1024 * 1024;
 const MAX_HOPS: usize = 5;
 /// Albums asked for at once; a longer list than this is not taken as a clear answer.
 const MAX_CANDIDATES: usize = 100;
+/// Tries of a request the service answers as busy, and the first pause before another.
+const BUSY_TRIES: usize = 4;
+const BUSY_PAUSE: Duration = Duration::from_secs(2);
 /// The least time between two requests.
 pub const PACE: Duration = Duration::from_secs(1);
 const AGENT: &str = concat!("MusicCraft/", env!("CARGO_PKG_VERSION"), " ( https://github.com/mmazzieri/musiccraft )");
@@ -142,11 +145,20 @@ fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
     if !allowed(ep, address) {
         return Err(ServiceError::Answer("the cover is on a site that is not allowed".to_owned()));
     }
-    std::thread::sleep(take_turn(Instant::now()));
-    if ep.stop.load(Ordering::SeqCst) {
-        return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
+    // MusicBrainz answers 503 when it is busy, often: a few more tries, further apart.
+    let mut pause = Duration::ZERO;
+    for _ in 0..BUSY_TRIES {
+        std::thread::sleep(pause.max(take_turn(Instant::now())));
+        if ep.stop.load(Ordering::SeqCst) {
+            return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
+        }
+        let response = agent().get(address).header("User-Agent", AGENT).call().map_err(http::network)?;
+        if response.status().as_u16() != 503 {
+            return Ok(response);
+        }
+        pause = (pause * 2).max(BUSY_PAUSE);
     }
-    agent().get(address).header("User-Agent", AGENT).call().map_err(http::network)
+    Err(ServiceError::Network("the service is busy".to_owned()))
 }
 
 fn allowed(ep: &Endpoints, address: &str) -> bool {
@@ -332,6 +344,26 @@ mod tests {
         ep.stop.store(true, Ordering::SeqCst);
         assert!(front(&ep, "0a1b-22").is_err());
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// A busy service is asked again, and a service that stays busy is a failure, not "no cover".
+    #[test]
+    fn a_busy_service_is_asked_again() {
+        static CALLS: Mutex<usize> = Mutex::new(0);
+        let (ep, _) = stand_in(|path, origin| {
+            if path.starts_with("/ws/2/") {
+                let mut n = CALLS.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    return (503, vec![], b"{}".to_vec());
+                }
+            }
+            services(path, origin)
+        });
+        assert_eq!(search(&ep, "John Coltrane", "Blue Train").unwrap().len(), 1);
+        let (busy, seen) = stand_in(|_, _| (503, vec![], b"{}".to_vec()));
+        assert!(search(&busy, "John Coltrane", "Blue Train").is_err());
+        assert_eq!(seen.lock().unwrap().len(), BUSY_TRIES);
     }
 
     /// Requests close together wait their turn; one after a long pause does not.

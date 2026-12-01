@@ -416,3 +416,6 @@ No cover was found on the web for this album	Sul web non è stata trovata una co
 The album folder already has a cover	La cartella dell'album ha già una copertina
 There is no such song	Questo brano non esiste
 The song has no file on this computer	Il brano non ha un file su questo computer
+Looking for covers on the web: {} albums to go	Ricerca delle copertine sul web: {} album da cercare
+{} found, {} without one	{} trovate, {} senza copertina
+The last request failed: {}	L'ultima richiesta non è riuscita: {}
