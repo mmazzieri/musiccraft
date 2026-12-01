@@ -81,6 +81,11 @@ pub fn search(ep: &Endpoints, artist: &str, album: &str) -> Result<Vec<Candidate
         .and_then(Value::as_u64)
         .ok_or_else(|| ServiceError::Answer("MusicBrainz did not say how many albums it found".to_owned()))?;
     if list.len() > MAX_CANDIDATES || usize::try_from(count).map_or(true, |n| n > list.len()) {
+        // A full page: more albums have these names than can be listed, and that will not change.
+        // A shorter list than counted is an answer cut short, asked again later.
+        if list.len() < MAX_CANDIDATES {
+            return Err(ServiceError::Answer("MusicBrainz listed fewer albums than it counted".to_owned()));
+        }
         return Ok(Vec::new());
     }
     Ok(list.iter().map(candidate).filter(|c| !c.id.is_empty()).collect())
@@ -334,7 +339,7 @@ mod tests {
                 services(path, origin)
             }
         });
-        assert!(search(&ep, "John Coltrane", "Blue Train").unwrap().is_empty());
+        assert!(search(&ep, "John Coltrane", "Blue Train").is_err(), "a list cut short");
         let (no_count, _) = stand_in(|path, origin| {
             if path.starts_with("/ws/2/") {
                 (200, vec![], br#"{"release-groups":[{"id":"0a1b-22","title":"Blue Train"}]}"#.to_vec())

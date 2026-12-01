@@ -182,7 +182,7 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
 pub fn save_beside(lookup: &Lookup, folder: &Path) -> Result<PathBuf, String> {
     let bytes = lookup.cached().ok_or("No cover was found on the web for this album")?;
     let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
-    for name in ["cover.jpg", "cover.png", "cover.webp", "folder.jpg", "front.jpg"] {
+    for name in ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "front.jpg"] {
         if folder.join(name).exists() {
             return Err("The album folder already has a cover".to_owned());
         }
