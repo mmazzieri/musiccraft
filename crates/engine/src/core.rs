@@ -1078,11 +1078,13 @@ impl Engine {
                     let album = t.album_key();
                     lib.tracks().find(|o| here(o) && o.album_key() == album)
                 };
+                let served = from_service.is_some();
                 match (from, from_service) {
                     (Some(t), _) => {
                         let file = lib.file(&t.id)?;
                         Some(match web {
-                            Some(dir) if !t.info.album.is_empty() => ArtFrom::Album(file, lookup(t, dir)),
+                            // Not when a personal server has the album's picture.
+                            Some(dir) if !t.info.album.is_empty() && !served => ArtFrom::Album(file, lookup(t, dir)),
                             _ => ArtFrom::File(file),
                         })
                     }

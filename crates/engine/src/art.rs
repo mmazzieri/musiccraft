@@ -140,11 +140,12 @@ impl Art {
     }
 
     /// Albums being looked up on the web, and what came of the others; `None` when nothing is
-    /// waiting.
+    /// waiting and the last look-up did not fail.
     pub fn web_progress(&self) -> Option<WebProgress> {
         let inner = lock(&self.0.0);
         let waiting = inner.web.iter().filter(|(_, _, e)| *e == inner.epoch).count() + usize::from(inner.asking);
-        (waiting > 0).then(|| WebProgress {
+        // A failure stays to be read when nothing is waiting any more.
+        (waiting > 0 || inner.failure.is_some()).then(|| WebProgress {
             waiting,
             found: inner.found,
             missing: inner.missing,
@@ -221,8 +222,14 @@ impl Art {
                 inner.asking = false;
                 if inner.epoch == epoch {
                     match &found {
-                        Ok(Some(_)) => inner.found += 1,
-                        Ok(None) => inner.missing += 1,
+                        Ok(Some(_)) => {
+                            inner.found += 1;
+                            inner.failure = None;
+                        }
+                        Ok(None) => {
+                            inner.missing += 1;
+                            inner.failure = None;
+                        }
                         Err(e) => {
                             // Shown in the window's status line.
                             inner.failure = Some(e.to_string());

@@ -148,7 +148,9 @@ fn call(ep: &Endpoints, address: &str) -> Result<http::Response, ServiceError> {
     // MusicBrainz answers 503 when it is busy, often: a few more tries, further apart.
     let mut pause = Duration::ZERO;
     for _ in 0..BUSY_TRIES {
-        std::thread::sleep(pause.max(take_turn(Instant::now())));
+        // The turn is booked after the pause, so that it matches when the request goes.
+        std::thread::sleep(pause);
+        std::thread::sleep(take_turn(Instant::now()));
         if ep.stop.load(Ordering::SeqCst) {
             return Err(ServiceError::Other("looking for covers on the web was turned off".to_owned()));
         }
