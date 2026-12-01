@@ -5,7 +5,7 @@ use crate::app::{Action, App, Tab, View};
 use crate::dialogs::Dialog;
 use crate::i18n::time;
 use crate::icons::{self, Icon};
-use crate::table::{cell_text, small_stars};
+use crate::table::{TITLE_ROOM, cell_text, small_stars};
 use crate::theme::{chosen, place, tokens};
 use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use musiccraft_engine::core::{next_repeat, next_shuffle};
@@ -539,7 +539,8 @@ impl App {
         };
         cell_text(ui, half(0.0), &meta.title, color, false, 14.0);
         let line = half(1.0);
-        let used = small_stars(ui, line.right() - 4.0, line.center().y, stars, t.star);
+        let room = line.width() > TITLE_ROOM + 64.0;
+        let used = if room { small_stars(ui, line.right() - 4.0, line.center().y, stars, t.star) } else { 0.0 };
         let line = Rect::from_min_max(line.min, pos2(line.right() - used, line.bottom()));
         cell_text(ui, line, &meta.artist, t.weak, false, 12.5);
         if r.double_clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {

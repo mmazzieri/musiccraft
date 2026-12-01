@@ -587,6 +587,9 @@ fn focus_ring(ui: &Ui, rect: Rect, r: &egui::Response) {
     }
 }
 
+/// The least width a name keeps beside the small stars; below it the stars are not drawn.
+pub(crate) const TITLE_ROOM: f32 = 80.0;
+
 /// The stars of a rating, drawn small and ending at `right`, for lists that have no rating
 /// column. Returns the width they take; nothing is drawn for a song without a rating.
 pub(crate) fn small_stars(ui: &Ui, right: f32, y: f32, stars: u8, color: Color32) -> f32 {

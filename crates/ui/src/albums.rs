@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::header::picture;
 use crate::i18n::time;
 use crate::icons::{self, Icon};
-use crate::table::{cell_text, small_stars};
+use crate::table::{TITLE_ROOM, cell_text, small_stars};
 use crate::theme::{ROW, TILE, place, tokens};
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use musiccraft_engine::{Command, ShuffleMode};
@@ -269,7 +269,10 @@ impl App {
             cell_text(ui, number, &n.to_string(), t.weak, true, 13.0);
         }
         let clock = Rect::from_min_max(pos2(cell.right() - 54.0, cell.top()), cell.max);
-        let stars = small_stars(ui, clock.left(), cell.center().y, track.rating, t.star);
+        // The title keeps room to be read: in a narrow row the stars give way, and the name still
+        // says them.
+        let room = clock.left() - number.right() > TITLE_ROOM + 60.0;
+        let stars = if room { small_stars(ui, clock.left(), cell.center().y, track.rating, t.star) } else { 0.0 };
         let mut name = Rect::from_min_max(pos2(number.right(), cell.top()), pos2(clock.left() - stars, cell.bottom()));
         if track.loved {
             name.max.x -= 18.0;
