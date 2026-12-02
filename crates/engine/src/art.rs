@@ -74,6 +74,9 @@ struct Inner {
     missing: usize,
     /// Why the last look-up that failed did.
     failure: Option<String>,
+    /// Grows each time the viewer closes; large pictures are asked for under it, so one read for
+    /// an earlier viewer never answers a later one.
+    large_round: u64,
 }
 
 /// How far looking for covers on the web has gone.
@@ -143,6 +146,12 @@ impl Art {
         let mut inner = lock(&self.0.0);
         inner.slots.retain(|k, _| !k.starts_with(VIEW));
         inner.jobs.retain(|(k, _, _)| !k.starts_with(VIEW));
+        inner.large_round += 1;
+    }
+
+    /// The key under which a large picture is asked for by the viewer open now.
+    pub fn large_key(&self, name: &str) -> String {
+        format!("{VIEW}{}:{name}", lock(&self.0.0).large_round)
     }
 
     /// Forgets every picture read and every look-up not yet made, after the person turned looking

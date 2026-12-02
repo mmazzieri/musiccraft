@@ -1141,7 +1141,7 @@ impl Engine {
 
     /// One of an album's pictures, large: read, being read in the background, or unreadable.
     pub fn large_picture(&self, picture: &musiccraft_library::gallery::Picture) -> Large {
-        let key = format!("{}{:?}:{}", crate::art::VIEW, picture.kind(), picture.path().display());
+        let key = self.art.large_key(&format!("{:?}:{}", picture.kind(), picture.path().display()));
         match self.art.get(&key, || Some(ArtFrom::Large(picture.clone()))) {
             Some(p) => Large::Ready(p),
             None if self.art.unreadable(&key) => Large::Unreadable,
