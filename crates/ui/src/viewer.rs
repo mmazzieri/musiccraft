@@ -15,6 +15,8 @@ pub struct Viewer {
     pictures: Vec<Picture>,
     /// The album's folders being looked through, off the window's thread.
     finding: Option<Receiver<Vec<Picture>>>,
+    /// Why the album's pictures or the one on screen could not be had, to be shown and said.
+    trouble: Option<&'static str>,
     at: usize,
     /// The small picture shown where the album has no picture on this computer.
     shown: (Item, Meta),
@@ -42,7 +44,11 @@ impl Viewer {
             return app.lang.t(FINDING).to_owned();
         }
         let name = self.pictures.get(self.at).map(Picture::name).unwrap_or_default();
-        if name.is_empty() { self.caption(app) } else { format!("{}: {name}", self.caption(app)) }
+        let said = if name.is_empty() { self.caption(app) } else { format!("{}: {name}", self.caption(app)) };
+        match self.trouble {
+            Some(why) => format!("{} {said}", app.lang.t(why)),
+            None => said,
+        }
     }
 }
 
@@ -58,9 +64,12 @@ impl App {
         let looked = std::thread::Builder::new()
             .name("album pictures".to_owned())
             .spawn(move || send.send(musiccraft_library::gallery::list(&files)).ok());
-        let finding = looked.is_ok().then_some(finding);
+        let (finding, trouble) = match looked {
+            Ok(_) => (Some(finding), None),
+            Err(_) => (None, Some(UNLISTED)),
+        };
         let shown = (item.clone(), meta.clone());
-        self.viewer = Some(Viewer { pictures: Vec::new(), finding, at: 0, shown, texture: None });
+        self.viewer = Some(Viewer { pictures: Vec::new(), finding, trouble, at: 0, shown, texture: None });
     }
 
     /// A picture that opens the viewer when it is double-clicked, or with Enter when it has the
@@ -83,6 +92,10 @@ impl App {
 
 /// Said while the album's folders are looked through.
 const FINDING: &str = "Looking for the album's pictures…";
+/// Said when the album's folders could not be looked through.
+const UNLISTED: &str = "The album's folders could not be looked through.";
+/// Said when the picture on screen could not be read.
+const UNREADABLE: &str = "This picture could not be read.";
 
 /// Draws the viewer, if it is open.
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -94,7 +107,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 viewer.finding = None;
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-            Err(TryRecvError::Disconnected) => viewer.finding = None,
+            Err(TryRecvError::Disconnected) => {
+                viewer.finding = None;
+                viewer.trouble = Some(UNLISTED);
+            }
         }
     }
     let screen = ctx.content_rect();
@@ -106,6 +122,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let (back, forward) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
         let area = room - Vec2::new(0.0, 64.0);
         ui.set_width(area.x.min(1400.0));
+        if viewer.trouble == Some(UNREADABLE) {
+            viewer.trouble = None;
+        }
         let mut unreadable = false;
         let picture = match viewer.pictures.get(viewer.at) {
             _ if viewer.finding.is_some() => None,
@@ -126,6 +145,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         Large::Reading => None,
                         Large::Unreadable => {
                             unreadable = true;
+                            viewer.trouble = Some(UNREADABLE);
                             None
                         }
                     },
@@ -153,8 +173,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     egui::Color32::WHITE,
                 );
             }
-            _ if unreadable => {
-                let why = app.lang.t("This picture could not be read.");
+            _ if unreadable || viewer.trouble.is_some() => {
+                let why = app.lang.t(viewer.trouble.unwrap_or(UNREADABLE));
                 ui.put(rect, egui::Label::new(egui::RichText::new(why).color(t.weak)));
             }
             _ if viewer.finding.is_some() || viewer.pictures.get(viewer.at).is_some() => {

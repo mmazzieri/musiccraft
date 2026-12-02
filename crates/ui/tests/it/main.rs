@@ -348,6 +348,8 @@ fn the_album_picture_opens_large_and_closes_with_escape() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         h.run_steps(1);
     }
+    // The picture that arrived changes the layout: one more frame settles the focus.
+    h.run_steps(2);
     assert!(h.query_all_by_label_contains(", 1 of ").next().is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused());
     h.key_press(egui::Key::Escape);
