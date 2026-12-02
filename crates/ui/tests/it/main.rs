@@ -289,6 +289,8 @@ fn a_long_picture_name_leaves_the_buttons_in_the_window() {
     }
     h.run_steps(2);
     let _ = std::fs::remove_file(&long);
+    // The long name is the one on screen.
+    assert!(h.query_all_by_label_contains(&"W".repeat(40)).next().is_some(), "the long name is shown");
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0));
     for label in ["Close", "Previous picture"] {
         let r = h.get_by_role_and_label(Role::Button, label).rect();
