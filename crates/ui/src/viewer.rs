@@ -205,7 +205,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             // Also under a picture shown in its place (the album's own, when its folders could not
             // be looked through).
-            if let Some(why) = viewer.trouble {
+            if let Some(why) = viewer.trouble.filter(|w| *w == UNLISTED) {
                 ui.label(app.lang.t(why));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
