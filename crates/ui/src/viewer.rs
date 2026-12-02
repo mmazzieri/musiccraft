@@ -5,7 +5,7 @@ use crate::icons::{self, Icon};
 use crate::theme::tokens;
 use egui::{Key, Rect, TextureHandle, Ui, Vec2};
 use musiccraft_engine::Large;
-use musiccraft_library::gallery::{Kind, Picture};
+use musiccraft_library::gallery::{Kind, Listing, Picture};
 use musiccraft_library::{Item, Meta, Source};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -14,9 +14,13 @@ use std::time::Duration;
 pub struct Viewer {
     pictures: Vec<Picture>,
     /// The album's folders being looked through, off the window's thread.
-    finding: Option<Receiver<Vec<Picture>>>,
-    /// Why the album's pictures or the one on screen could not be had, to be shown and said.
-    trouble: Option<&'static str>,
+    finding: Option<Receiver<Listing>>,
+    /// Why the album's pictures may not all be here, to be shown and said.
+    listed: Option<&'static str>,
+    /// The picture on screen could not be read.
+    unreadable: bool,
+    /// The album picture that opened the viewer, given the focus back when it closes.
+    opener: egui::Id,
     at: usize,
     /// The small picture shown where the album has no picture on this computer.
     shown: (Item, Meta),
@@ -45,16 +49,21 @@ impl Viewer {
         }
         let name = self.pictures.get(self.at).map(Picture::name).unwrap_or_default();
         let said = if name.is_empty() { self.caption(app) } else { format!("{}: {name}", self.caption(app)) };
-        match self.trouble {
-            Some(why) => format!("{} {said}", app.lang.t(why)),
-            None => said,
+        let mut reasons: Vec<&str> = Vec::new();
+        if self.unreadable {
+            reasons.push(app.lang.t(UNREADABLE));
         }
+        if let Some(why) = self.listed {
+            reasons.push(app.lang.t(why));
+        }
+        reasons.push(&said);
+        reasons.join(" ")
     }
 }
 
 impl App {
     /// Opens the viewer on the album of `item`, shown with `meta`.
-    pub fn view_pictures(&mut self, item: &Item, meta: &Meta) {
+    pub fn view_pictures(&mut self, item: &Item, meta: &Meta, opener: egui::Id) {
         let files = match item.source {
             Source::Local => self.engine.album_files(&item.id),
             _ => Vec::new(),
@@ -64,12 +73,14 @@ impl App {
         let looked = std::thread::Builder::new()
             .name("album pictures".to_owned())
             .spawn(move || send.send(musiccraft_library::gallery::list(&files)).ok());
-        let (finding, trouble) = match looked {
+        let (finding, listed) = match looked {
             Ok(_) => (Some(finding), None),
             Err(_) => (None, Some(UNLISTED)),
         };
         let shown = (item.clone(), meta.clone());
-        self.viewer = Some(Viewer { pictures: Vec::new(), finding, trouble, at: 0, shown, texture: None });
+        let pictures = Vec::new();
+        self.viewer =
+            Some(Viewer { pictures, finding, listed, unreadable: false, opener, at: 0, shown, texture: None });
     }
 
     /// A picture that opens the viewer when it is double-clicked, or with Enter when it has the
@@ -85,7 +96,7 @@ impl App {
         }
         let r = r.on_hover_text(self.lang.t("Double-click to see the album's pictures large"));
         if r.double_clicked() || keys {
-            self.view_pictures(item, meta);
+            self.view_pictures(item, meta, id);
         }
     }
 }
@@ -94,6 +105,8 @@ impl App {
 const FINDING: &str = "Looking for the album's pictures…";
 /// Said when the album's folders could not be looked through.
 const UNLISTED: &str = "The album's folders could not be looked through.";
+/// Said when some of the album's folders could not be read.
+const PARTIAL: &str = "Some of the album's folders could not be read.";
 /// Said when the picture on screen could not be read.
 const UNREADABLE: &str = "This picture could not be read.";
 
@@ -102,14 +115,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut viewer) = app.viewer.take() else { return };
     if let Some(finding) = &viewer.finding {
         match finding.try_recv() {
-            Ok(pictures) => {
-                viewer.pictures = pictures;
+            Ok(listing) => {
+                viewer.pictures = listing.pictures;
+                viewer.listed = (!listing.whole).then_some(PARTIAL);
                 viewer.finding = None;
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
             Err(TryRecvError::Disconnected) => {
                 viewer.finding = None;
-                viewer.trouble = Some(UNLISTED);
+                viewer.listed = Some(UNLISTED);
             }
         }
     }
@@ -122,14 +136,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let (back, forward) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
         let area = room - Vec2::new(0.0, 64.0);
         ui.set_width(area.x.min(1400.0));
-        if viewer.trouble == Some(UNREADABLE) {
-            viewer.trouble = None;
-        }
+        viewer.unreadable = false;
         let mut unreadable = false;
         let picture = match viewer.pictures.get(viewer.at) {
             _ if viewer.finding.is_some() => None,
             Some(p) => {
-                let key = format!("view:{}", p.path().display());
+                let key = format!("view:{:?}:{:?}", p.kind(), p.path());
                 let p = p.clone();
                 match &viewer.texture {
                     Some((k, h)) if *k == key => Some((h.id(), h.size_vec2())),
@@ -145,7 +157,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         Large::Reading => None,
                         Large::Unreadable => {
                             unreadable = true;
-                            viewer.trouble = Some(UNREADABLE);
+                            viewer.unreadable = true;
                             None
                         }
                     },
@@ -154,7 +166,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             // Nothing on this computer: the picture already shown, larger.
             None => {
                 let (item, meta) = viewer.shown.clone();
-                app.texture(ui.ctx(), &item, &meta).map(|id| (id, Vec2::splat(musiccraft_engine::art::SIDE as f32)))
+                let id = app.texture(ui.ctx(), &item, &meta);
+                // Its own proportions, not a square.
+                let size = app.engine.picture(&item, &meta).map(|p| Vec2::new(p.width as f32, p.height as f32));
+                id.zip(size)
             }
         };
         let side = area.min_elem().min(area.x.min(1400.0));
@@ -173,8 +188,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     egui::Color32::WHITE,
                 );
             }
-            _ if unreadable || viewer.trouble.is_some() => {
-                let why = app.lang.t(viewer.trouble.unwrap_or(UNREADABLE));
+            _ if unreadable || (viewer.pictures.is_empty() && viewer.listed.is_some()) => {
+                let why = app.lang.t(if unreadable { UNREADABLE } else { viewer.listed.unwrap_or(UNLISTED) });
                 ui.put(rect, egui::Label::new(egui::RichText::new(why).color(t.weak)));
             }
             _ if viewer.finding.is_some() || viewer.pictures.get(viewer.at).is_some() => {
@@ -203,9 +218,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if !name.is_empty() {
                 ui.label(egui::RichText::new(name).color(t.weak));
             }
-            // Also under a picture shown in its place (the album's own, when its folders could not
-            // be looked through).
-            if let Some(why) = viewer.trouble.filter(|w| *w == UNLISTED) {
+            // Also under a picture, which may not be all the album has.
+            if let Some(why) = viewer.listed.filter(|_| !viewer.pictures.is_empty()) {
                 ui.label(app.lang.t(why));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -225,11 +239,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .inner;
                 if (next.clicked() || forward) && viewer.at + 1 < count {
                     viewer.at += 1;
-                    viewer.trouble = viewer.trouble.filter(|w| *w != UNREADABLE);
                 }
                 if (prev.clicked() || back) && viewer.at > 0 {
                     viewer.at -= 1;
-                    viewer.trouble = viewer.trouble.filter(|w| *w != UNREADABLE);
                 }
             });
         });
@@ -243,5 +255,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     } else {
         // The large pictures take some megabytes each: they go when the viewer closes.
         app.engine.forget_large_pictures();
+        // Back where it was opened from, as a dialog does.
+        ctx.memory_mut(|m| m.request_focus(viewer.opener));
     }
 }

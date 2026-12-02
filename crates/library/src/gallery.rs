@@ -72,10 +72,19 @@ impl Picture {
     }
 }
 
+/// The pictures found for an album.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub pictures: Vec<Picture>,
+    /// False when a folder, or an entry in one, could not be read: pictures may be missing.
+    pub whole: bool,
+}
+
 /// The pictures of an album whose songs are `songs` (files on this computer): the picture inside
 /// one of its first songs, when they have one, then the image files in the songs' folders, front first, then
 /// back, then the rest by name.
-pub fn list(songs: &[PathBuf]) -> Vec<Picture> {
+pub fn list(songs: &[PathBuf]) -> Listing {
+    let mut whole = true;
     let mut out = Vec::new();
     if let Some(song) = songs.iter().take(3).find(|s| here(s) && crate::tags::embedded_picture(s).is_some()) {
         out.push(Picture::Embedded(song.clone()));
@@ -93,11 +102,13 @@ pub fn list(songs: &[PathBuf]) -> Vec<Picture> {
     }
     let mut files: Vec<(Kind, String, PathBuf)> = Vec::new();
     for dir in &folders {
-        for (path, is_dir) in entries(dir) {
+        for (path, is_dir) in entries(dir, &mut whole) {
             if is_dir {
                 let named = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if SUBFOLDERS.contains(&named.as_str()) {
-                    files.extend(entries(&path).into_iter().filter(|(_, d)| !d).filter_map(|(p, _)| image(p)));
+                    files.extend(
+                        entries(&path, &mut whole).into_iter().filter(|(_, d)| !d).filter_map(|(p, _)| image(p)),
+                    );
                 }
             } else if let Some(found) = image(path) {
                 files.push(found);
@@ -110,7 +121,7 @@ pub fn list(songs: &[PathBuf]) -> Vec<Picture> {
     files.sort_by_cached_key(|f| (f.0, natural(&f.1)));
     out.extend(files.into_iter().map(|(kind, _, path)| Picture::File { kind, path }));
     out.truncate(MAX_PICTURES);
-    out
+    Listing { pictures: out, whole }
 }
 
 fn here(path: &Path) -> bool {
@@ -118,15 +129,20 @@ fn here(path: &Path) -> bool {
 }
 
 /// A folder's entries, at most [`MAX_ENTRIES`], with whether each is a folder.
-fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    read.flatten()
-        .take(MAX_ENTRIES)
-        .filter_map(|e| {
-            let kind = e.file_type().ok()?;
-            Some((e.path(), kind.is_dir()))
-        })
-        .collect()
+/// Gives back `None` when the folder could not be read, and leaves out an entry that could not.
+fn entries(dir: &Path, whole: &mut bool) -> Vec<(PathBuf, bool)> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        *whole = false;
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in read.take(MAX_ENTRIES) {
+        match entry.and_then(|e| Ok((e.path(), e.file_type()?.is_dir()))) {
+            Ok(found) => out.push(found),
+            Err(_) => *whole = false,
+        }
+    }
+    out
 }
 
 /// An image file that can be shown, with what it shows and its name in lower case.
@@ -201,7 +217,7 @@ mod tests {
             fs::write(album.join(name), bytes).unwrap();
         }
         fs::write(album.join("Scans").join("front.jpeg"), b"x").unwrap();
-        let found = list(&[song.clone(), song]);
+        let found = list(&[song.clone(), song]).pictures;
         let names: Vec<String> = found.iter().map(super::Picture::name).collect();
         assert_eq!(names, ["folder.jpg", "front.jpeg", "Back Cover.jpg", "page 2.png", "Page 10.jpg"]);
         let kinds: Vec<Kind> = found.iter().map(super::Picture::kind).collect();
@@ -222,7 +238,9 @@ mod tests {
         }
         fs::write(dir.path().join("page 1.jpg"), b"x").unwrap();
         fs::write(scans.join("page 1.jpg"), b"x").unwrap();
-        assert_eq!(list(&[a, b]).len(), 2);
+        let found = list(&[a, b]);
+        assert!(found.whole);
+        assert_eq!(found.pictures.len(), 2);
     }
 
     #[test]
@@ -233,7 +251,8 @@ mod tests {
         for i in 0..(MAX_PICTURES + 10) {
             fs::write(dir.path().join(format!("{i}.png")), b"x").unwrap();
         }
-        assert_eq!(list(&[song]).len(), MAX_PICTURES);
-        assert!(list(&[dir.path().join("gone").join("song.mp3")]).is_empty());
+        assert_eq!(list(&[song]).pictures.len(), MAX_PICTURES);
+        let gone = list(&[dir.path().join("gone").join("song.mp3")]);
+        assert!(gone.pictures.is_empty() && !gone.whole);
     }
 }

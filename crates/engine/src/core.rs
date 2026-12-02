@@ -1119,7 +1119,7 @@ impl Engine {
     /// inside its files, then the image files beside them, front first. Reads folders: the
     /// window calls [`musiccraft_library::gallery::list`] on [`Engine::album_files`] off its
     /// thread.
-    pub fn album_pictures(&self, id: &str) -> Vec<musiccraft_library::gallery::Picture> {
+    pub fn album_pictures(&self, id: &str) -> musiccraft_library::gallery::Listing {
         musiccraft_library::gallery::list(&self.album_files(id))
     }
 
@@ -1141,7 +1141,8 @@ impl Engine {
 
     /// One of an album's pictures, large: read, being read in the background, or unreadable.
     pub fn large_picture(&self, picture: &musiccraft_library::gallery::Picture) -> Large {
-        let key = self.art.large_key(&format!("{:?}:{}", picture.kind(), picture.path().display()));
+        // Debug keeps the path whole: two names that show alike are two pictures.
+        let key = self.art.large_key(&format!("{:?}:{:?}", picture.kind(), picture.path()));
         match self.art.get(&key, || Some(ArtFrom::Large(picture.clone()))) {
             Some(p) => Large::Ready(p),
             None if self.art.unreadable(&key) => Large::Unreadable,
@@ -1987,9 +1988,11 @@ impl Engine {
                 if self.lib_mut()?.track(&id).is_none() {
                     return Err("there is no song with that id".to_owned());
                 }
+                let listing = self.album_pictures(&id);
                 let rows: Vec<Value> =
-                    self.album_pictures(&id).iter().map(|p| json!({ "kind": p.kind(), "name": p.name() })).collect();
-                return Ok(json!({ "pictures": rows }));
+                    listing.pictures.iter().map(|p| json!({ "kind": p.kind(), "name": p.name() })).collect();
+                // Not whole: a folder of the album could not be read, and pictures may be missing.
+                return Ok(json!({ "pictures": rows, "complete": listing.whole }));
             }
             Command::Stations => return Ok(data(self.lib_mut()?.stations())),
             Command::Services => {
@@ -2691,7 +2694,7 @@ mod tests {
         let at = |name: &str| listed.iter().position(|(_, n)| n == name).unwrap();
         assert!(at("back.png") < at("Booklet 1.png"), "{listed:?}");
         assert_eq!(listed[at("back.png")].0, "back");
-        let pictures = e.album_pictures(&id);
+        let pictures = e.album_pictures(&id).pictures;
         let page = pictures.iter().find(|p| p.name() == "Booklet 1.png").unwrap();
         assert!(matches!(e.large_picture(page), super::Large::Reading));
         e.settle(Duration::from_secs(30));
@@ -2707,7 +2710,7 @@ mod tests {
         assert!(matches!(e.large_picture(back), super::Large::Unreadable));
         e.run(Command::SongAdd { title: "Senza file".into(), artist: "Nessuno".into(), album: String::new() }).unwrap();
         let without = songs(&mut e, "senza file")[0]["id"].as_str().unwrap().to_owned();
-        assert!(e.album_pictures(&without).is_empty());
+        assert!(e.album_pictures(&without).pictures.is_empty());
         assert!(e.run(Command::AlbumPictures { id: "nessuno".into() }).is_err());
     }
 

@@ -204,7 +204,7 @@ impl Tools for LibraryTools {
                 "List album pictures",
                 &format!(
                     "The pictures of a song's album on this computer: the one inside its files, then the image \
-                     files beside them, each with its kind (embedded, front, back, booklet) and file name. {data}"
+                     files beside them, each with its kind (embedded, front, back, booklet) and file name; `complete` is false when a folder could not be read. {data}"
                 ),
                 object(json!({"id": string("Id of a song of the album")}), &["id"]),
                 read,
