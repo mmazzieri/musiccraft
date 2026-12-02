@@ -180,6 +180,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         };
         let side = area.min_elem().min(area.x.min(1400.0));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), side), egui::Sense::hover());
+        // Whether the reason the list may be short is already written where the picture goes.
+        let mut said = false;
         match picture {
             Some((id, size)) if size.x > 0.0 && size.y > 0.0 => {
                 let scale = (rect.width() / size.x).min(rect.height() / size.y);
@@ -195,6 +197,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 );
             }
             _ if unreadable || (viewer.pictures.is_empty() && viewer.listed.is_some()) => {
+                said = !unreadable;
                 let why = app.lang.t(if unreadable { UNREADABLE } else { viewer.listed.unwrap_or(UNLISTED) });
                 ui.put(rect, egui::Label::new(egui::RichText::new(why).color(t.weak)));
             }
@@ -225,7 +228,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.label(egui::RichText::new(name).color(t.weak));
             }
             // Also under a picture, which may not be all the album has.
-            if let Some(why) = viewer.listed.filter(|_| !viewer.pictures.is_empty()) {
+            if let Some(why) = viewer.listed.filter(|_| !said) {
                 ui.label(app.lang.t(why));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
