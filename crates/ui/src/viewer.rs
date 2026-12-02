@@ -96,6 +96,10 @@ impl App {
         }
         let r = r.on_hover_text(self.lang.t("Double-click to see the album's pictures large"));
         if r.double_clicked() || keys {
+            // The compact player has no room for a large picture: the full window comes back.
+            if self.compact {
+                self.set_compact(ui.ctx(), false);
+            }
             self.view_pictures(item, meta, id);
         }
     }
@@ -128,13 +132,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
     }
     let screen = ctx.content_rect();
-    let room = (screen.size() - Vec2::splat(80.0)).max(Vec2::splat(200.0));
+    // Within the window, however small (the compact player is little more than a row): the
+    // caption and the buttons keep their room and the picture takes what is left.
+    let room = (screen.size() - Vec2::splat(48.0)).max(Vec2::ZERO);
     let mut open = true;
     let modal = egui::Modal::new(egui::Id::unique("picture-viewer")).show(ctx, |ui| {
         let t = tokens(ui);
         let count = viewer.pictures.len();
         let (back, forward) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
-        let area = room - Vec2::new(0.0, 64.0);
+        let area = (room - Vec2::new(0.0, 72.0)).max(Vec2::ZERO);
         ui.set_width(area.x.min(1400.0));
         viewer.unreadable = false;
         let mut unreadable = false;

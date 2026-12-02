@@ -444,7 +444,7 @@ impl App {
         }
     }
 
-    fn set_compact(&mut self, ctx: &egui::Context, on: bool) {
+    pub(crate) fn set_compact(&mut self, ctx: &egui::Context, on: bool) {
         self.compact = on;
         let size = if on { egui::vec2(680.0, 118.0) } else { egui::vec2(1180.0, 760.0) };
         // Wide enough for the On Top check box beside a usable position bar.

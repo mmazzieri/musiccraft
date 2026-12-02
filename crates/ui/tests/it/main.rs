@@ -261,6 +261,23 @@ fn go_to_current_song_opens_its_album() {
     assert!(label.starts_with(&title), "the song of the album has the focus: {label:?}");
 }
 
+/// The compact player has no room for the viewer: opening it brings the full window back.
+#[test]
+fn the_viewer_leaves_the_compact_player() {
+    let _one = alone();
+    let mut h = window_sized("albums", false, [680.0, 118.0]);
+    let (id, _) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    h.state_mut().compact = true;
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().compact);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Next picture").next().is_some());
+}
+
 /// From the compact player, Go to Current Song goes back to the full window to show the song.
 #[test]
 fn go_to_current_song_leaves_the_compact_player() {
