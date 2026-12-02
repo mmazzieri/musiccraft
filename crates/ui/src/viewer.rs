@@ -203,6 +203,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             if !name.is_empty() {
                 ui.label(egui::RichText::new(name).color(t.weak));
             }
+            // Also under a picture shown in its place (the album's own, when its folders could not
+            // be looked through).
+            if let Some(why) = viewer.trouble {
+                ui.label(app.lang.t(why));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let c = ui.button(app.lang.t("Close"));
                 if !c.has_focus() && ui.memory(|m| m.focused().is_none()) {
