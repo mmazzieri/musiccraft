@@ -225,9 +225,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .inner;
                 if (next.clicked() || forward) && viewer.at + 1 < count {
                     viewer.at += 1;
+                    viewer.trouble = viewer.trouble.filter(|w| *w != UNREADABLE);
                 }
                 if (prev.clicked() || back) && viewer.at > 0 {
                     viewer.at -= 1;
+                    viewer.trouble = viewer.trouble.filter(|w| *w != UNREADABLE);
                 }
             });
         });
