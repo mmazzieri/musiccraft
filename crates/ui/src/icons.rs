@@ -34,6 +34,8 @@ pub enum Icon {
     Close,
     Up,
     Down,
+    Left,
+    Right,
     Fold,
     Grow,
 }
@@ -214,6 +216,8 @@ pub fn draw(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Up => path(vec![at(-0.5, 0.25), at(0.0, -0.3), at(0.5, 0.25)]),
         Icon::Down => path(vec![at(-0.5, -0.25), at(0.0, 0.3), at(0.5, -0.25)]),
+        Icon::Left => path(vec![at(0.25, -0.5), at(-0.3, 0.0), at(0.25, 0.5)]),
+        Icon::Right => path(vec![at(-0.25, -0.5), at(0.3, 0.0), at(-0.25, 0.5)]),
         Icon::Fold | Icon::Grow => {
             p.rect_stroke(Rect::from_two_pos(at(-0.8, -0.6), at(0.8, 0.6)), s * 0.08, line, egui::StrokeKind::Middle);
             if icon == Icon::Fold {

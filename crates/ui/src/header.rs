@@ -95,6 +95,7 @@ impl App {
             Some(id) => picture(ui, id, art),
             None => icons::blank_cover(ui.painter(), art, &now.meta.album, dark),
         }
+        self.picture_opens_viewer(ui, art, &item, &now.meta);
         let side_width = 34.0;
         let middle = Rect::from_min_max(
             pos2(art.right() + 8.0 + side_width, rect.top() + 4.0),

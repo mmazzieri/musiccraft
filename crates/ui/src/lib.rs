@@ -25,6 +25,7 @@ mod sidebar;
 mod software;
 mod table;
 mod theme;
+mod viewer;
 mod views;
 
 pub use app::{App, Options, View};

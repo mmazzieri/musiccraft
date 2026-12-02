@@ -271,6 +271,11 @@ pub enum Command {
     Lyrics {
         id: String,
     },
+    /// The pictures of a song's album that are on this computer: the one inside its files, then
+    /// the image files beside them (front, back, booklet), as the large viewer shows them.
+    AlbumPictures {
+        id: String,
+    },
     Stations,
     Services,
     Now,

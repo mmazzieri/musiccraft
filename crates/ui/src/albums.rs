@@ -209,6 +209,7 @@ impl App {
             Some(id) => picture(ui, id, art),
             None => icons::blank_cover(ui.painter(), art, &tile.title, dark),
         }
+        self.picture_opens_viewer(ui, art, &tile.item, &tile.meta);
         let left = Rect::from_min_max(rect.min, pos2(art.left() - 18.0, rect.bottom()));
         let line = |y: f32, h: f32| Rect::from_min_size(pos2(left.left() - 6.0, left.top() + y), vec2(left.width(), h));
         cell_text(ui, line(0.0, 26.0), &tile.title, t.text, false, 20.0);

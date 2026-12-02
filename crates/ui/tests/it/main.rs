@@ -326,3 +326,23 @@ fn an_album_shows_the_stars_of_its_songs() {
     assert!(label(&h, &title).ends_with("4 stars"), "{:?}", label(&h, &title));
     assert!(!label(&h, &plain.1).contains("star"), "{:?}", label(&h, &plain.1));
 }
+
+/// The album's picture opens the large viewer from the keyboard; the viewer says which picture
+/// it shows and where it is in the list, keeps the focus, and Esc closes it.
+#[test]
+fn the_album_picture_opens_large_and_closes_with_escape() {
+    let _one = alone();
+    let mut h = window("albums");
+    let viewing = |h: &Harness<'_, App>| h.query_all_by_role_and_label(Role::Button, "Next picture").count();
+    assert_eq!(viewing(&h), 0);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(viewing(&h), 1);
+    assert!(h.query_all_by_label_contains(", 1 of ").next().is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(viewing(&h), 0);
+}

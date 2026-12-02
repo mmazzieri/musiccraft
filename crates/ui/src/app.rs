@@ -125,6 +125,8 @@ pub struct App {
     pub server_list: AlbumList,
     pub service_search: String,
     pub dialog: Option<Dialog>,
+    /// An album's pictures, looked at large.
+    pub(crate) viewer: Option<crate::viewer::Viewer>,
     pub show_queue: bool,
     pub show_lyrics: bool,
     /// The lyrics last read: the song, the library's revision then, and what was read.
@@ -255,6 +257,7 @@ impl App {
             server_list: AlbumList::Newest,
             service_search: String::new(),
             dialog: None,
+            viewer: None,
             show_queue: open,
             show_lyrics: lyrics,
             lyrics: None,
@@ -339,7 +342,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.viewer.is_some() {
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -747,10 +750,13 @@ impl eframe::App for App {
             self.dialog = Some(Dialog::Incoming { incoming: i, copy: true });
         }
         dialogs::show(self, &ctx);
+        crate::viewer::show(self, &ctx);
+        let viewing = self.viewer.as_ref().map(|v| v.spoken(self));
         let now = self.engine.now();
         let warning = self.warning.take();
         let spoken = match (now.status, self.engine.notices.last()) {
             _ if warning.is_some() => warning.unwrap_or_default(),
+            _ if viewing.is_some() => viewing.unwrap_or_default(),
             (_, Some(n)) => self.lang.f(&n.text, n.detail_with(self.lang.t(&n.detail))),
             (NowStatus::Playing, _) => self.lang.f2("Playing: {}, {}", &now.meta.title, &now.meta.artist),
             (NowStatus::Elsewhere, _) => self.lang.f("Opened in {}", &now.via),
