@@ -4,12 +4,17 @@ use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme::tokens;
 use egui::{Key, Rect, TextureHandle, Ui, Vec2};
+use musiccraft_engine::Large;
 use musiccraft_library::gallery::{Kind, Picture};
 use musiccraft_library::{Item, Meta, Source};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 /// The open viewer.
 pub struct Viewer {
     pictures: Vec<Picture>,
+    /// The album's folders being looked through, off the window's thread.
+    finding: Option<Receiver<Vec<Picture>>>,
     at: usize,
     /// The small picture shown where the album has no picture on this computer.
     shown: (Item, Meta),
@@ -33,6 +38,9 @@ impl Viewer {
 
     /// What is said while the viewer is open.
     pub fn spoken(&self, app: &App) -> String {
+        if self.finding.is_some() {
+            return app.lang.t(FINDING).to_owned();
+        }
         let name = self.pictures.get(self.at).map(Picture::name).unwrap_or_default();
         if name.is_empty() { self.caption(app) } else { format!("{}: {name}", self.caption(app)) }
     }
@@ -41,11 +49,18 @@ impl Viewer {
 impl App {
     /// Opens the viewer on the album of `item`, shown with `meta`.
     pub fn view_pictures(&mut self, item: &Item, meta: &Meta) {
-        let pictures = match item.source {
-            Source::Local => self.engine.album_pictures(&item.id),
+        let files = match item.source {
+            Source::Local => self.engine.album_files(&item.id),
             _ => Vec::new(),
         };
-        self.viewer = Some(Viewer { pictures, at: 0, shown: (item.clone(), meta.clone()), texture: None });
+        // Reading folders and tags can be slow on a network or synced drive: not on this thread.
+        let (send, finding) = std::sync::mpsc::channel();
+        let looked = std::thread::Builder::new()
+            .name("album pictures".to_owned())
+            .spawn(move || send.send(musiccraft_library::gallery::list(&files)).ok());
+        let finding = looked.is_ok().then_some(finding);
+        let shown = (item.clone(), meta.clone());
+        self.viewer = Some(Viewer { pictures: Vec::new(), finding, at: 0, shown, texture: None });
     }
 
     /// A picture that opens the viewer when it is double-clicked, or with Enter when it has the
@@ -66,9 +81,22 @@ impl App {
     }
 }
 
+/// Said while the album's folders are looked through.
+const FINDING: &str = "Looking for the album's pictures…";
+
 /// Draws the viewer, if it is open.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut viewer) = app.viewer.take() else { return };
+    if let Some(finding) = &viewer.finding {
+        match finding.try_recv() {
+            Ok(pictures) => {
+                viewer.pictures = pictures;
+                viewer.finding = None;
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(TryRecvError::Disconnected) => viewer.finding = None,
+        }
+    }
     let screen = ctx.content_rect();
     let room = (screen.size() - Vec2::splat(80.0)).max(Vec2::splat(200.0));
     let mut open = true;
@@ -78,14 +106,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let (back, forward) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
         let area = room - Vec2::new(0.0, 64.0);
         ui.set_width(area.x.min(1400.0));
+        let mut unreadable = false;
         let picture = match viewer.pictures.get(viewer.at) {
+            _ if viewer.finding.is_some() => None,
             Some(p) => {
                 let key = format!("view:{}", p.path().display());
                 let p = p.clone();
                 match &viewer.texture {
                     Some((k, h)) if *k == key => Some((h.id(), h.size_vec2())),
                     _ => match app.engine.large_picture(&p) {
-                        Some(big) => {
+                        Large::Ready(big) => {
                             let size = [big.width as usize, big.height as usize];
                             let image = egui::ColorImage::from_rgba_unmultiplied(size, &big.rgba);
                             let h = ui.ctx().load_texture(&key, image, egui::TextureOptions::LINEAR);
@@ -93,7 +123,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             viewer.texture = Some((key, h));
                             Some(out)
                         }
-                        None => None,
+                        Large::Reading => None,
+                        Large::Unreadable => {
+                            unreadable = true;
+                            None
+                        }
                     },
                 }
             }
@@ -119,10 +153,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     egui::Color32::WHITE,
                 );
             }
-            _ if viewer.pictures.get(viewer.at).is_some() => {
+            _ if unreadable => {
+                let why = app.lang.t("This picture could not be read.");
+                ui.put(rect, egui::Label::new(egui::RichText::new(why).color(t.weak)));
+            }
+            _ if viewer.finding.is_some() || viewer.pictures.get(viewer.at).is_some() => {
                 // Read in the background; the window is asked to draw again until it arrives.
                 ui.put(Rect::from_center_size(rect.center(), Vec2::splat(32.0)), egui::Spinner::new());
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
             _ => {
                 ui.put(
@@ -137,7 +175,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let mut close = false;
         ui.horizontal(|ui| {
             let name = viewer.pictures.get(viewer.at).map(Picture::name).unwrap_or_default();
-            ui.label(viewer.caption(app));
+            if viewer.finding.is_some() {
+                ui.label(app.lang.t(FINDING));
+            } else {
+                ui.label(viewer.caption(app));
+            }
             if !name.is_empty() {
                 ui.label(egui::RichText::new(name).color(t.weak));
             }

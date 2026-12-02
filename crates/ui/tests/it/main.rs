@@ -340,6 +340,14 @@ fn the_album_picture_opens_large_and_closes_with_escape() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(viewing(&h), 1);
+    // The album's folders are looked through off the window's thread.
+    for _ in 0..200 {
+        if h.query_all_by_label_contains(", 1 of ").next().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
     assert!(h.query_all_by_label_contains(", 1 of ").next().is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused());
     h.key_press(egui::Key::Escape);

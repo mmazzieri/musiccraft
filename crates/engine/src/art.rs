@@ -132,7 +132,13 @@ impl Art {
         lock(&self.0.0).slots.remove(key);
     }
 
-    /// Forgets the pictures looked at large, when the viewer closes.
+    /// Whether the picture for `key` was read and nothing could be made of it.
+    pub fn unreadable(&self, key: &str) -> bool {
+        matches!(lock(&self.0.0).slots.get(key), Some((Slot::Done(None), _)))
+    }
+
+    /// Forgets the pictures looked at large, when the viewer closes. A large picture still being
+    /// read then is not kept when it arrives.
     pub fn forget_large(&self) {
         let mut inner = lock(&self.0.0);
         inner.slots.retain(|k, _| !k.starts_with(VIEW));
@@ -277,20 +283,26 @@ impl Art {
             if inner.epoch != epoch {
                 return;
             }
+            let large = |k: &str| k.starts_with(VIEW);
+            // A large picture asked for by a viewer that has closed since is not kept.
+            if large(&key) && !matches!(inner.slots.get(&key), Some((Slot::Waiting, _))) {
+                return;
+            }
             let clock = inner.clock;
             inner.slots.insert(key, (Slot::Done(picture), clock));
             inner.generation += 1;
-            let large = |k: &String| k.starts_with(VIEW);
-            let mut ages: Vec<u64> = inner
+            let mut kept: Vec<(u64, String)> = inner
                 .slots
                 .iter()
                 .filter(|(k, (s, _))| large(k) && !matches!(s, Slot::Waiting))
-                .map(|(_, (_, u))| *u)
+                .map(|(k, (_, u))| (*u, k.clone()))
                 .collect();
-            if ages.len() > KEEP_LARGE {
-                ages.sort_unstable();
-                let limit = ages.get(ages.len().saturating_sub(KEEP_LARGE)).copied().unwrap_or(0);
-                inner.slots.retain(|k, (s, u)| !large(k) || *u >= limit || matches!(s, Slot::Waiting));
+            if kept.len() > KEEP_LARGE {
+                kept.sort_unstable();
+                let extra = kept.len().saturating_sub(KEEP_LARGE);
+                for (_, k) in kept.into_iter().take(extra) {
+                    inner.slots.remove(&k);
+                }
             }
             if inner.slots.len() > KEEP {
                 let mut ages: Vec<u64> = inner.slots.values().map(|(_, u)| *u).collect();

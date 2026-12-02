@@ -104,8 +104,10 @@ pub fn list(songs: &[PathBuf]) -> Vec<Picture> {
             }
         }
     }
+    // A folder can be reached twice (songs in an album's folder and in its Scans): each file once.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(f.2.clone()));
     files.sort_by_cached_key(|f| (f.0, natural(&f.1)));
-    files.dedup_by(|a, b| a.2 == b.2);
     out.extend(files.into_iter().map(|(kind, _, path)| Picture::File { kind, path }));
     out.truncate(MAX_PICTURES);
     out
@@ -206,6 +208,21 @@ mod tests {
         assert!(kinds.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(found[2].kind(), Kind::Back);
         assert_eq!(found[0].bytes().as_deref(), Some(&b"x"[..]));
+    }
+
+    /// Songs both in an album's folder and in its Scans folder: each picture is listed once.
+    #[test]
+    fn a_folder_reached_twice_lists_its_pictures_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let scans = dir.path().join("Scans");
+        fs::create_dir_all(&scans).unwrap();
+        let (a, b) = (dir.path().join("01.mp3"), scans.join("bonus.mp3"));
+        for f in [&a, &b] {
+            fs::write(f, b"x").unwrap();
+        }
+        fs::write(dir.path().join("page 1.jpg"), b"x").unwrap();
+        fs::write(scans.join("page 1.jpg"), b"x").unwrap();
+        assert_eq!(list(&[a, b]).len(), 2);
     }
 
     #[test]

@@ -254,6 +254,15 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// A picture looked at large.
+pub enum Large {
+    Ready(Arc<crate::art::Picture>),
+    /// Read in the background; the window draws again when it arrives.
+    Reading,
+    /// Gone, damaged, or too large to read.
+    Unreadable,
+}
+
 impl Engine {
     /// `dir` is this computer's data folder.
     pub fn new(dir: &Path) -> Engine {
@@ -1107,8 +1116,16 @@ impl Engine {
     }
 
     /// The pictures of a song's album that are on this computer, to look at large: the one
-    /// inside its files, then the image files beside them, front first.
+    /// inside its files, then the image files beside them, front first. Reads folders: the
+    /// window calls [`musiccraft_library::gallery::list`] on [`Engine::album_files`] off its
+    /// thread.
     pub fn album_pictures(&self, id: &str) -> Vec<musiccraft_library::gallery::Picture> {
+        musiccraft_library::gallery::list(&self.album_files(id))
+    }
+
+    /// The files on this computer of a song's album, in the album's order; only the song's own
+    /// file when it has no album.
+    pub fn album_files(&self, id: &str) -> Vec<PathBuf> {
         let Some(lib) = self.lib.as_ref() else { return Vec::new() };
         let Some(track) = lib.track(id) else { return Vec::new() };
         let here = |t: &Track| t.presence == Presence::Here;
@@ -1119,15 +1136,17 @@ impl Engine {
             lib.tracks().filter(|t| here(t) && t.album_key() == album).collect()
         };
         songs.sort_by_key(|t| (t.info.disc, t.info.track));
-        let files: Vec<PathBuf> = songs.into_iter().filter(|t| here(t)).filter_map(|t| lib.file(&t.id)).collect();
-        musiccraft_library::gallery::list(&files)
+        songs.into_iter().filter(|t| here(t)).filter_map(|t| lib.file(&t.id)).collect()
     }
 
-    /// One of an album's pictures, large, when it has been read; otherwise it is read in the
-    /// background and the window asked to draw again.
-    pub fn large_picture(&self, picture: &musiccraft_library::gallery::Picture) -> Option<Arc<crate::art::Picture>> {
+    /// One of an album's pictures, large: read, being read in the background, or unreadable.
+    pub fn large_picture(&self, picture: &musiccraft_library::gallery::Picture) -> Large {
         let key = format!("{}{:?}:{}", crate::art::VIEW, picture.kind(), picture.path().display());
-        self.art.get(&key, || Some(ArtFrom::Large(picture.clone())))
+        match self.art.get(&key, || Some(ArtFrom::Large(picture.clone()))) {
+            Some(p) => Large::Ready(p),
+            None if self.art.unreadable(&key) => Large::Unreadable,
+            None => Large::Reading,
+        }
     }
 
     /// Lets go of the large pictures, when the viewer closes.
@@ -2672,13 +2691,20 @@ mod tests {
         let at = |name: &str| listed.iter().position(|(_, n)| n == name).unwrap();
         assert!(at("back.png") < at("Booklet 1.png"), "{listed:?}");
         assert_eq!(listed[at("back.png")].0, "back");
-        let page = e.album_pictures(&id).into_iter().find(|p| p.name() == "Booklet 1.png").unwrap();
-        assert!(e.large_picture(&page).is_none());
+        let pictures = e.album_pictures(&id);
+        let page = pictures.iter().find(|p| p.name() == "Booklet 1.png").unwrap();
+        assert!(matches!(e.large_picture(page), super::Large::Reading));
         e.settle(Duration::from_secs(30));
-        let shown = e.large_picture(&page).unwrap();
+        let super::Large::Ready(shown) = e.large_picture(page) else { panic!("not read") };
         assert!(shown.width > crate::art::SIDE && shown.width <= crate::art::LARGE);
         e.forget_large_pictures();
-        assert!(e.large_picture(&page).is_none());
+        assert!(matches!(e.large_picture(page), super::Large::Reading));
+        // A picture that cannot be read says so, instead of being waited for.
+        let back = pictures.iter().find(|p| p.name() == "back.png").unwrap();
+        std::fs::write(back.path(), b"not a picture").unwrap();
+        e.large_picture(back);
+        e.settle(Duration::from_secs(30));
+        assert!(matches!(e.large_picture(back), super::Large::Unreadable));
         e.run(Command::SongAdd { title: "Senza file".into(), artist: "Nessuno".into(), album: String::new() }).unwrap();
         let without = songs(&mut e, "senza file")[0]["id"].as_str().unwrap().to_owned();
         assert!(e.album_pictures(&without).is_empty());
