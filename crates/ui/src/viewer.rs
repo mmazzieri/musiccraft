@@ -217,40 +217,38 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         ui.add_space(8.0);
         let mut close = false;
-        ui.horizontal(|ui| {
-            let name = viewer.pictures.get(viewer.at).map(Picture::name).unwrap_or_default();
-            if viewer.finding.is_some() {
-                ui.label(app.lang.t(FINDING));
-            } else {
-                ui.label(viewer.caption(app));
+        // The buttons first, from the right, so a long file name never pushes them out of the
+        // window: the words take what is left, cut short when they do not fit.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let c = ui.button(app.lang.t("Close"));
+            if !c.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                c.request_focus();
             }
-            if !name.is_empty() {
-                ui.label(egui::RichText::new(name).color(t.weak));
+            close = c.clicked();
+            let (more, fewer) = (viewer.at + 1 < count, viewer.at > 0);
+            let next = ui
+                .add_enabled_ui(more, |ui| icons::button(ui, Icon::Right, 22.0, app.lang.t("Next picture"), t.text))
+                .inner;
+            let prev = ui
+                .add_enabled_ui(fewer, |ui| icons::button(ui, Icon::Left, 22.0, app.lang.t("Previous picture"), t.text))
+                .inner;
+            if (next.clicked() || forward) && viewer.at + 1 < count {
+                viewer.at += 1;
             }
-            // Also under a picture, which may not be all the album has.
-            if let Some(why) = viewer.listed.filter(|_| !said) {
-                ui.label(app.lang.t(why));
+            if (prev.clicked() || back) && viewer.at > 0 {
+                viewer.at -= 1;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let c = ui.button(app.lang.t("Close"));
-                if !c.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                    c.request_focus();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let name = viewer.pictures.get(viewer.at).map(Picture::name).unwrap_or_default();
+                let caption =
+                    if viewer.finding.is_some() { app.lang.t(FINDING).to_owned() } else { viewer.caption(app) };
+                ui.add(egui::Label::new(caption).truncate());
+                if !name.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(name).color(t.weak)).truncate());
                 }
-                close = c.clicked();
-                let (more, fewer) = (viewer.at + 1 < count, viewer.at > 0);
-                let next = ui
-                    .add_enabled_ui(more, |ui| icons::button(ui, Icon::Right, 22.0, app.lang.t("Next picture"), t.text))
-                    .inner;
-                let prev = ui
-                    .add_enabled_ui(fewer, |ui| {
-                        icons::button(ui, Icon::Left, 22.0, app.lang.t("Previous picture"), t.text)
-                    })
-                    .inner;
-                if (next.clicked() || forward) && viewer.at + 1 < count {
-                    viewer.at += 1;
-                }
-                if (prev.clicked() || back) && viewer.at > 0 {
-                    viewer.at -= 1;
+                // Also under a picture, which may not be all the album has.
+                if let Some(why) = viewer.listed.filter(|_| !said) {
+                    ui.add(egui::Label::new(app.lang.t(why)).truncate());
                 }
             });
         });

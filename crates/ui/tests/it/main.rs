@@ -261,6 +261,41 @@ fn go_to_current_song_opens_its_album() {
     assert!(label.starts_with(&title), "the song of the album has the focus: {label:?}");
 }
 
+/// A very long file name is cut short: the viewer's buttons stay inside the window.
+#[test]
+fn a_long_picture_name_leaves_the_buttons_in_the_window() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (id, _) = last_song(&h).unwrap();
+    let song = h.state().engine.album_files(&id).into_iter().next().expect("the song is on this computer");
+    let folder = song.parent().unwrap().to_owned();
+    let long = folder.join(format!("{}.png", "W".repeat(200)));
+    std::fs::write(&long, b"not a picture").unwrap();
+    play(&mut h, &id);
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    for _ in 0..200 {
+        if h.query_all_by_label_contains(", 1 of ").next().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    for _ in 0..8 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    let _ = std::fs::remove_file(&long);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0));
+    for label in ["Close", "Previous picture"] {
+        let r = h.get_by_role_and_label(Role::Button, label).rect();
+        assert!(window.contains_rect(r), "{label} {r:?} is inside the window");
+    }
+}
+
 /// The compact player has no room for the viewer: opening it brings the full window back.
 #[test]
 fn the_viewer_leaves_the_compact_player() {
