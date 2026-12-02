@@ -951,5 +951,14 @@ fn settings(app: &mut App, ui: &mut Ui) -> bool {
         }
     });
     ui.add_space(10.0);
+    let mut web = app.engine.settings.web_covers;
+    if ui.checkbox(&mut web, app.lang.t("Find missing covers on the web")).clicked() {
+        app.cmd(Command::WebCovers { on: web });
+    }
+    let note = app.lang.t(
+        "For albums without a picture, the artist and the album title are sent to MusicBrainz and the Cover Art Archive. Found covers are kept on this computer.",
+    );
+    ui.label(egui::RichText::new(note).color(weak));
+    ui.add_space(10.0);
     !ui.button(app.lang.t("Close")).clicked()
 }

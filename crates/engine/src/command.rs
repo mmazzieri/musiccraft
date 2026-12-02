@@ -58,6 +58,16 @@ pub enum Command {
     EvenVolume {
         on: bool,
     },
+    /// Looks up on the web the covers of albums whose files have none: their artist and title go
+    /// to MusicBrainz and the Cover Art Archive. Off until turned on.
+    WebCovers {
+        on: bool,
+    },
+    /// Writes the cover found on the web for this song's album into the album's folder, as
+    /// `cover.jpg`; never over a file that is there.
+    SaveCover {
+        id: String,
+    },
     /// The sound outputs of this computer, with the system's default and the one chosen.
     Outputs,
     /// Plays on the output of that name, on this computer; none follows the system's default.

@@ -57,6 +57,9 @@ pub struct Settings {
     pub keep_on_top: bool,
     /// Songs are played louder or softer, as their tags say, so that they sound equally loud.
     pub even_volume: bool,
+    /// Covers missing from the files are looked up on the web, by the album's artist and title.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub web_covers: bool,
     /// The key of the streaming service songs without a file play from; empty for none chosen.
     pub active_service: String,
     /// Folders whose songs are in the library without being copied: they play from there, on this
@@ -102,6 +105,7 @@ impl Default for Settings {
             column_browser: false,
             keep_on_top: false,
             even_volume: false,
+            web_covers: false,
             active_service: String::new(),
             folders: Vec::new(),
             output: None,

@@ -51,6 +51,11 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
   manager, or `musiccraft FILE…` everywhere; on macOS Open With does not reach the program yet) play in
   their order without joining the library, in the window already open if there is one; Add to Library
   in the queue keeps one.
+- **Covers** from the songs' files or a picture in the album's folder (`cover.jpg`, `folder.jpg` and the like).
+  For albums that have none, Settings › *Find missing covers on the web* (off until you turn it on) looks
+  them up on MusicBrainz and the Cover Art Archive by the album's artist and title, and takes a picture only
+  when exactly one album there has the same names. Found covers are kept on this computer; *Save Cover to
+  Album Folder* in an album's menu puts one beside the songs, never over a file that is there.
 - **Formats**: MP3, AAC and ALAC (M4A), FLAC, Ogg Vorbis, WAV, AIFF, CAF.
 - **Music servers** with the Subsonic or OpenSubsonic API (Navidrome, Gonic, Airsonic and others): albums,
   playlists, search, streaming.

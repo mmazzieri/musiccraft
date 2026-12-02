@@ -840,6 +840,11 @@ impl Engine {
         }
     }
 
+    /// Covers being looked up on the web: albums waiting, found and not found.
+    pub fn cover_progress(&self) -> Option<crate::art::WebProgress> {
+        self.art.web_progress()
+    }
+
     /// Files searched, of how many, by the search of the library under way.
     pub fn find_progress(&self) -> Option<(usize, usize)> {
         self.find.as_ref().map(|p| (p.read.load(Ordering::Relaxed), self.find_total))
@@ -1060,6 +1065,7 @@ impl Engine {
             return Some(picture);
         }
         let lib = self.lib.as_ref();
+        let web = self.settings.web_covers.then(|| self.dir.clone());
         self.art.get(&key, || match &item.source {
             Source::Local => {
                 let lib = lib?;
@@ -1072,10 +1078,25 @@ impl Engine {
                     let album = t.album_key();
                     lib.tracks().find(|o| here(o) && o.album_key() == album)
                 };
+                let served = from_service.is_some();
                 match (from, from_service) {
-                    (Some(t), _) => Some(ArtFrom::File(lib.file(&t.id)?)),
+                    (Some(t), _) => {
+                        let file = lib.file(&t.id)?;
+                        Some(match web {
+                            // Not when a personal server has the album's picture.
+                            Some(dir) if !t.info.album.is_empty() && !served => {
+                                ArtFrom::Album(Some(file), lookup(t, dir))
+                            }
+                            _ => ArtFrom::File(file),
+                        })
+                    }
                     (None, Some((s, art))) => Some(ArtFrom::Server(s, art)),
-                    (None, None) => None,
+                    // No file of the album here and no server with its picture: its names are
+                    // enough to look it up.
+                    (None, None) => match web {
+                        Some(dir) if !t.info.album.is_empty() => Some(ArtFrom::Album(None, lookup(t, dir))),
+                        _ => None,
+                    },
                 }
             }
             Source::Server { .. } => Some(ArtFrom::Server(server?, meta.art.clone())),
@@ -1637,6 +1658,29 @@ impl Engine {
             Command::ShuffleBy { mode } => {
                 self.queue.set_mode(mode);
                 self.change_settings(|s| s.set_shuffle_mode(mode));
+            }
+            Command::WebCovers { on } => {
+                // Stopped first, so that nothing more goes out while the setting is written.
+                self.settings.web_covers = on;
+                self.art.forget_all();
+                // A choice that is not kept would come back at the next start: say so.
+                if self.use_secrets {
+                    self.settings.save(&self.dir).map_err(|e| format!("The settings could not be saved: {e}"))?;
+                }
+            }
+            Command::SaveCover { id } => {
+                let dir = self.dir.clone();
+                let lib = self.lib_mut()?;
+                let t = lib.track(&id).ok_or("There is no such song")?;
+                let here = matches!(t.presence, Presence::Here | Presence::Cloud);
+                let file = lib.file(&id).filter(|_| here).ok_or("The song has no file on this computer")?;
+                let folder = file.parent().ok_or("The song has no file on this computer")?;
+                let path = crate::covers::save_beside(&lookup(t, dir), folder)?;
+                // The folder's picture is read from now on.
+                let key = format!("album:{}", t.album_key());
+                self.art.forget(&key);
+                self.notice("Cover saved: {}", &path.display().to_string(), false);
+                return Ok(json!({ "path": path }));
             }
             Command::EvenVolume { on } => {
                 self.player.set_even(on);
@@ -2387,6 +2431,11 @@ fn fresh_link<'a>(t: &'a Track, service: &str) -> Option<&'a Link> {
 }
 
 /// A path with its `.` and `..` parts worked out by name, without asking the disk.
+/// What to look up on the web for a song's album.
+fn lookup(t: &Track, dir: PathBuf) -> crate::covers::Lookup {
+    crate::covers::Lookup { artist: t.album_artist().to_owned(), album: t.info.album.clone(), dir }
+}
+
 fn lexical(p: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();

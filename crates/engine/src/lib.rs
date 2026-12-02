@@ -15,6 +15,7 @@
 pub mod art;
 pub mod command;
 pub mod core;
+pub mod covers;
 pub mod demo;
 pub mod exported;
 pub mod handoff;

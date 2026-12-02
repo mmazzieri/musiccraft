@@ -14,3 +14,12 @@ MusicCraft has no account of its own, no telemetry and no update check.
   service that opens in its own app receives the page or the search that is opened. Requests carry the program's
   name and version, and no personal details beyond what each sign-in needs. Playing a song from a music
   server tells that server it was played.
+- **Covers on the web**: only when you turn on Settings › *Find missing covers on the web* (it is off at
+  first), and only for albums shown on screen that have no picture in their files or folder, nor one from
+  your music server, the album's artist and title are sent to MusicBrainz (musicbrainz.org) to find the album, and the Cover Art
+  Archive (coverartarchive.org, whose pictures are served by archive.org) is asked for its front cover. At
+  most one request a second goes out, with the program's name and version. Found covers, and the albums that
+  have none, are kept in this computer's data folder (`covers`), so an album is asked about once; an album
+  without a cover is asked about again after 30 days. Once the setting is off no new request is made; a
+  request already on its way at that moment may still reach the service. Nothing else about you or your
+  library is sent.

@@ -408,3 +408,14 @@ Go to Current Song	Vai al brano in riproduzione
 Nothing is playing.	Non è in riproduzione nulla.
 The search hides the song that is playing.	La ricerca nasconde il brano in riproduzione.
 Clear the Search	Cancella la ricerca
+Save Cover to Album Folder	Salva copertina nella cartella dell'album
+Find missing covers on the web	Cerca sul web le copertine mancanti
+For albums without a picture, the artist and the album title are sent to MusicBrainz and the Cover Art Archive. Found covers are kept on this computer.	Per gli album senza immagine, l'artista e il titolo dell'album vengono inviati a MusicBrainz e al Cover Art Archive. Le copertine trovate restano su questo computer.
+Cover saved: {}	Copertina salvata: {}
+No cover was found on the web for this album	Sul web non è stata trovata una copertina per questo album
+The album folder already has a cover	La cartella dell'album ha già una copertina
+There is no such song	Questo brano non esiste
+The song has no file on this computer	Il brano non ha un file su questo computer
+Looking for covers on the web: {} albums to go	Ricerca delle copertine sul web: {} album da cercare
+{} found, {} without one	{} trovate, {} senza copertina
+The last request failed: {}	L'ultima richiesta non è riuscita: {}

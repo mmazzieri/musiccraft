@@ -1,16 +1,22 @@
 //! Album pictures, read and reduced in the background and kept in memory.
 
+use crate::covers::Lookup;
 use crate::lock;
+use musiccraft_services::coverart::Endpoints;
 use musiccraft_services::http;
 use musiccraft_services::subsonic::Server;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Side of a kept picture, in pixels.
 pub const SIDE: u32 = 320;
 const KEEP: usize = 600;
 const WORKERS: usize = 2;
+/// After a failed look-up on the web, the album is asked about again after this long.
+const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Where a picture comes from.
 #[derive(Clone)]
@@ -18,6 +24,9 @@ pub enum From {
     File(PathBuf),
     Server(Server, String),
     Web(String),
+    /// A song's file, if one is here, and when it has no picture, the album's cover looked up on
+    /// the web.
+    Album(Option<PathBuf>, Lookup),
 }
 
 /// A picture as RGBA.
@@ -31,16 +40,43 @@ pub struct Picture {
 enum Slot {
     Waiting,
     Done(Option<Arc<Picture>>),
+    /// The web could not be reached; asked again from this moment.
+    Failed(Instant),
 }
 
 #[derive(Default)]
 struct Inner {
     slots: HashMap<String, (Slot, u64)>,
     /// Newest last; the newest is read first, because it is on screen.
-    jobs: Vec<(String, From)>,
+    jobs: Vec<(String, From, u64)>,
     clock: u64,
     started: bool,
     generation: u64,
+    /// Albums to look up on the web, newest last; one at a time, apart from the files' pictures.
+    web: Vec<(String, Lookup, u64)>,
+    web_started: bool,
+    /// Grows when everything is forgotten; work started before brings nothing back.
+    epoch: u64,
+    /// Stops the requests of this epoch, even one waiting its turn.
+    stop: Arc<AtomicBool>,
+    /// The look-up the web worker is making.
+    asking: bool,
+    /// Covers found on the web since looking was turned on, and albums the web has none for.
+    found: usize,
+    missing: usize,
+    /// Why the last look-up that failed did.
+    failure: Option<String>,
+}
+
+/// How far looking for covers on the web has gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebProgress {
+    /// Albums still to look up.
+    pub waiting: usize,
+    pub found: usize,
+    pub missing: usize,
+    /// Why the last look-up that could not reach the services failed; it is tried again later.
+    pub failure: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -55,17 +91,20 @@ impl Art {
         let clock = inner.clock;
         if let Some((slot, used)) = inner.slots.get_mut(key) {
             *used = clock;
-            return match slot {
-                Slot::Done(p) => p.clone(),
-                Slot::Waiting => None,
-            };
+            match slot {
+                Slot::Done(p) => return p.clone(),
+                Slot::Waiting => return None,
+                Slot::Failed(at) if *at > Instant::now() => return None,
+                Slot::Failed(_) => {}
+            }
         }
         let Some(from) = from() else {
             inner.slots.insert(key.to_owned(), (Slot::Done(None), clock));
             return None;
         };
         inner.slots.insert(key.to_owned(), (Slot::Waiting, clock));
-        inner.jobs.push((key.to_owned(), from));
+        let epoch = inner.epoch;
+        inner.jobs.push((key.to_owned(), from, epoch));
         if !inner.started {
             inner.started = true;
             for _ in 0..WORKERS {
@@ -75,13 +114,44 @@ impl Art {
             }
         }
         drop(inner);
-        self.0.1.notify_one();
+        // File and web workers wait on the same signal.
+        self.0.1.notify_all();
         None
     }
 
     /// Forgets one picture, after its song was edited.
     pub fn forget(&self, key: &str) {
         lock(&self.0.0).slots.remove(key);
+    }
+
+    /// Forgets every picture read and every look-up not yet made, after the person turned looking
+    /// on the web on or off.
+    pub fn forget_all(&self) {
+        let mut inner = lock(&self.0.0);
+        inner.slots.clear();
+        inner.jobs.clear();
+        inner.web.clear();
+        inner.stop.store(true, Ordering::SeqCst);
+        inner.stop = Arc::default();
+        inner.found = 0;
+        inner.missing = 0;
+        inner.failure = None;
+        inner.epoch += 1;
+        inner.generation += 1;
+    }
+
+    /// Albums being looked up on the web, and what came of the others; `None` when nothing is
+    /// waiting and the last look-up did not fail.
+    pub fn web_progress(&self) -> Option<WebProgress> {
+        let inner = lock(&self.0.0);
+        let waiting = inner.web.iter().filter(|(_, _, e)| *e == inner.epoch).count() + usize::from(inner.asking);
+        // A failure stays to be read when nothing is waiting any more.
+        (waiting > 0 || inner.failure.is_some()).then(|| WebProgress {
+            waiting,
+            found: inner.found,
+            missing: inner.missing,
+            failure: inner.failure.clone(),
+        })
     }
 
     /// Grows when a picture arrives.
@@ -95,7 +165,7 @@ impl Art {
 
     fn work(&self) {
         loop {
-            let (key, from) = {
+            let (key, from, epoch) = {
                 let mut inner = lock(&self.0.0);
                 loop {
                     match inner.jobs.pop() {
@@ -105,7 +175,93 @@ impl Art {
                 }
             };
             let picture = load(&from).map(Arc::new);
+            if picture.is_none()
+                && let From::Album(_, lookup) = from
+            {
+                self.look_up(key, lookup, epoch);
+                continue;
+            }
+            self.done(key, picture, epoch);
+        }
+    }
+
+    /// Hands an album without a picture to the one worker that asks the web.
+    fn look_up(&self, key: String, lookup: Lookup, epoch: u64) {
+        let mut inner = lock(&self.0.0);
+        if inner.epoch != epoch {
+            return;
+        }
+        inner.web.push((key, lookup, epoch));
+        if !inner.web_started {
+            inner.web_started = true;
+            let art = self.clone();
+            crate::spawn("covers", move || art.work_web()).ok();
+        }
+        drop(inner);
+        self.0.1.notify_all();
+    }
+
+    fn work_web(&self) {
+        loop {
+            let (key, lookup, epoch, stop) = {
+                let mut inner = lock(&self.0.0);
+                loop {
+                    match inner.web.pop() {
+                        Some((k, l, e)) if e == inner.epoch => {
+                            inner.asking = true;
+                            break (k, l, e, inner.stop.clone());
+                        }
+                        Some(_) => {}
+                        None => inner = self.0.1.wait(inner).unwrap_or_else(PoisonError::into_inner),
+                    }
+                }
+            };
+            let ep = Endpoints { stop, ..Endpoints::default() };
+            let found = lookup.find(&ep);
+            {
+                let mut inner = lock(&self.0.0);
+                inner.asking = false;
+                if inner.epoch == epoch {
+                    match &found {
+                        Ok(Some(_)) => {
+                            inner.found += 1;
+                            inner.failure = None;
+                        }
+                        Ok(None) => {
+                            inner.missing += 1;
+                            inner.failure = None;
+                        }
+                        Err(e) => {
+                            // Shown in the window's status line.
+                            inner.failure = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            match found {
+                Ok(bytes) => self.done(key, bytes.and_then(|b| decode(&b)).map(Arc::new), epoch),
+                Err(_) => self.failed(key, epoch),
+            }
+        }
+    }
+
+    /// Marks a look-up that could not reach the web, to be tried again later.
+    fn failed(&self, key: String, epoch: u64) {
+        let mut inner = lock(&self.0.0);
+        if inner.epoch == epoch {
+            let clock = inner.clock;
+            inner.slots.insert(key, (Slot::Failed(Instant::now() + RETRY), clock));
+        }
+    }
+
+    /// Keeps what was read, unless everything was forgotten meanwhile (looking on the web was
+    /// turned off, say).
+    fn done(&self, key: String, picture: Option<Arc<Picture>>, epoch: u64) {
+        {
             let mut inner = lock(&self.0.0);
+            if inner.epoch != epoch {
+                return;
+            }
             let clock = inner.clock;
             inner.slots.insert(key, (Slot::Done(picture), clock));
             inner.generation += 1;
@@ -121,7 +277,8 @@ impl Art {
 
 fn load(from: &From) -> Option<Picture> {
     let bytes = match from {
-        From::File(p) => {
+        From::Album(None, _) => return None,
+        From::File(p) | From::Album(Some(p), _) => {
             let meta = std::fs::metadata(p).ok()?;
             if musiccraft_library::cloud::online_only(&meta) {
                 return None;
