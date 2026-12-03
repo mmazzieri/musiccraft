@@ -261,6 +261,60 @@ fn go_to_current_song_opens_its_album() {
     assert!(label.starts_with(&title), "the song of the album has the focus: {label:?}");
 }
 
+/// A very long file name is cut short: the viewer's buttons stay inside the window.
+#[test]
+fn a_long_picture_name_leaves_the_buttons_in_the_window() {
+    let _one = alone();
+    let mut h = window("albums");
+    let (id, _) = last_song(&h).unwrap();
+    let song = h.state().engine.album_files(&id).into_iter().next().expect("the song is on this computer");
+    let folder = song.parent().unwrap().to_owned();
+    let long = folder.join(format!("{}.png", "W".repeat(200)));
+    std::fs::write(&long, b"not a picture").unwrap();
+    play(&mut h, &id);
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    for _ in 0..200 {
+        if h.query_all_by_label_contains(", 1 of ").next().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    for _ in 0..8 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    let _ = std::fs::remove_file(&long);
+    // The long name is the one on screen.
+    assert!(h.query_all_by_label_contains(&"W".repeat(40)).next().is_some(), "the long name is shown");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 760.0));
+    for label in ["Close", "Previous picture"] {
+        let r = h.get_by_role_and_label(Role::Button, label).rect();
+        assert!(window.contains_rect(r), "{label} {r:?} is inside the window");
+    }
+}
+
+/// The compact player has no room for the viewer: opening it brings the full window back.
+#[test]
+fn the_viewer_leaves_the_compact_player() {
+    let _one = alone();
+    let mut h = window_sized("albums", false, [680.0, 118.0]);
+    let (id, _) = last_song(&h).unwrap();
+    play(&mut h, &id);
+    h.state_mut().compact = true;
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().compact);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Next picture").next().is_some());
+}
+
 /// From the compact player, Go to Current Song goes back to the full window to show the song.
 #[test]
 fn go_to_current_song_leaves_the_compact_player() {
@@ -325,4 +379,34 @@ fn an_album_shows_the_stars_of_its_songs() {
     };
     assert!(label(&h, &title).ends_with("4 stars"), "{:?}", label(&h, &title));
     assert!(!label(&h, &plain.1).contains("star"), "{:?}", label(&h, &plain.1));
+}
+
+/// The album's picture opens the large viewer from the keyboard; the viewer says which picture
+/// it shows and where it is in the list, keeps the focus, and Esc closes it.
+#[test]
+fn the_album_picture_opens_large_and_closes_with_escape() {
+    let _one = alone();
+    let mut h = window("albums");
+    let viewing = |h: &Harness<'_, App>| h.query_all_by_role_and_label(Role::Button, "Next picture").count();
+    assert_eq!(viewing(&h), 0);
+    h.get_all_by_role_and_label(Role::Image, "Album picture").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(viewing(&h), 1);
+    // The album's folders are looked through off the window's thread.
+    for _ in 0..200 {
+        if h.query_all_by_label_contains(", 1 of ").next().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    // The picture that arrived changes the layout: one more frame settles the focus.
+    h.run_steps(2);
+    assert!(h.query_all_by_label_contains(", 1 of ").next().is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(viewing(&h), 0);
 }

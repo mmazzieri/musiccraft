@@ -200,6 +200,16 @@ impl Tools for LibraryTools {
                 read,
             ),
             tool(
+                "album_pictures",
+                "List album pictures",
+                &format!(
+                    "The pictures of a song's album on this computer: the one inside its files, then the image \
+                     files beside them, each with its kind (embedded, front, back, booklet) and file name; `complete` is false when a folder could not be read. {data}"
+                ),
+                object(json!({"id": string("Id of a song of the album")}), &["id"]),
+                read,
+            ),
+            tool(
                 "lyrics_set",
                 "Write lyrics",
                 "Writes a song's lyrics into its file, up to 64 KB; empty text takes them away.",

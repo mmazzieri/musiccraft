@@ -13,7 +13,13 @@ use std::time::{Duration, Instant};
 
 /// Side of a kept picture, in pixels.
 pub const SIDE: u32 = 320;
+/// Side of a picture looked at large, in pixels.
+pub const LARGE: u32 = 1600;
+/// Keys of pictures looked at large start with this.
+pub const VIEW: &str = "view:";
 const KEEP: usize = 600;
+/// Large pictures kept at once: each takes some megabytes.
+const KEEP_LARGE: usize = 6;
 const WORKERS: usize = 2;
 /// After a failed look-up on the web, the album is asked about again after this long.
 const RETRY: Duration = Duration::from_secs(5 * 60);
@@ -27,6 +33,8 @@ pub enum From {
     /// A song's file, if one is here, and when it has no picture, the album's cover looked up on
     /// the web.
     Album(Option<PathBuf>, Lookup),
+    /// One of an album's pictures, read whole to be looked at large.
+    Large(musiccraft_library::gallery::Picture),
 }
 
 /// A picture as RGBA.
@@ -66,6 +74,9 @@ struct Inner {
     missing: usize,
     /// Why the last look-up that failed did.
     failure: Option<String>,
+    /// Grows each time the viewer closes; large pictures are asked for under it, so one read for
+    /// an earlier viewer never answers a later one.
+    large_round: u64,
 }
 
 /// How far looking for covers on the web has gone.
@@ -122,6 +133,25 @@ impl Art {
     /// Forgets one picture, after its song was edited.
     pub fn forget(&self, key: &str) {
         lock(&self.0.0).slots.remove(key);
+    }
+
+    /// Whether the picture for `key` was read and nothing could be made of it.
+    pub fn unreadable(&self, key: &str) -> bool {
+        matches!(lock(&self.0.0).slots.get(key), Some((Slot::Done(None), _)))
+    }
+
+    /// Forgets the pictures looked at large, when the viewer closes. A large picture still being
+    /// read then is not kept when it arrives.
+    pub fn forget_large(&self) {
+        let mut inner = lock(&self.0.0);
+        inner.slots.retain(|k, _| !k.starts_with(VIEW));
+        inner.jobs.retain(|(k, _, _)| !k.starts_with(VIEW));
+        inner.large_round += 1;
+    }
+
+    /// The key under which a large picture is asked for by the viewer open now.
+    pub fn large_key(&self, name: &str) -> String {
+        format!("{VIEW}{}:{name}", lock(&self.0.0).large_round)
     }
 
     /// Forgets every picture read and every look-up not yet made, after the person turned looking
@@ -262,9 +292,27 @@ impl Art {
             if inner.epoch != epoch {
                 return;
             }
+            let large = |k: &str| k.starts_with(VIEW);
+            // A large picture asked for by a viewer that has closed since is not kept.
+            if large(&key) && !matches!(inner.slots.get(&key), Some((Slot::Waiting, _))) {
+                return;
+            }
             let clock = inner.clock;
             inner.slots.insert(key, (Slot::Done(picture), clock));
             inner.generation += 1;
+            let mut kept: Vec<(u64, String)> = inner
+                .slots
+                .iter()
+                .filter(|(k, (s, _))| large(k) && !matches!(s, Slot::Waiting))
+                .map(|(k, (_, u))| (*u, k.clone()))
+                .collect();
+            if kept.len() > KEEP_LARGE {
+                kept.sort_unstable();
+                let extra = kept.len().saturating_sub(KEEP_LARGE);
+                for (_, k) in kept.into_iter().take(extra) {
+                    inner.slots.remove(&k);
+                }
+            }
             if inner.slots.len() > KEEP {
                 let mut ages: Vec<u64> = inner.slots.values().map(|(_, u)| *u).collect();
                 ages.sort_unstable();
@@ -277,6 +325,7 @@ impl Art {
 
 fn load(from: &From) -> Option<Picture> {
     let bytes = match from {
+        From::Large(p) => return decode_to(&p.bytes()?, LARGE),
         From::Album(None, _) => return None,
         From::File(p) | From::Album(Some(p), _) => {
             let meta = std::fs::metadata(p).ok()?;
@@ -298,6 +347,11 @@ fn load(from: &From) -> Option<Picture> {
 
 /// Decodes a PNG or JPEG and reduces it. Sizes are limited before any pixel is allocated.
 pub fn decode(bytes: &[u8]) -> Option<Picture> {
+    decode_to(bytes, SIDE)
+}
+
+/// Decodes a PNG or JPEG and reduces it to fit in `side` pixels.
+fn decode_to(bytes: &[u8], side: u32) -> Option<Picture> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(12_000);
@@ -305,7 +359,12 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
     let img = reader.decode().ok()?;
-    let img = if img.width() > SIDE || img.height() > SIDE { img.thumbnail(SIDE, SIDE) } else { img };
+    let img = match side {
+        _ if img.width() <= side && img.height() <= side => img,
+        SIDE => img.thumbnail(side, side),
+        // Large pictures are read with text in them: smoother than a thumbnail.
+        _ => img.resize(side, side, image::imageops::FilterType::Triangle),
+    };
     let rgba = img.to_rgba8();
     Some(Picture { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }

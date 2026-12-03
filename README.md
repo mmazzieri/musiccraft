@@ -56,6 +56,8 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
   them up on MusicBrainz and the Cover Art Archive by the album's artist and title, and takes a picture only
   when exactly one album there has the same names. Found covers are kept on this computer; *Save Cover to
   Album Folder* in an album's menu puts one beside the songs, never over a file that is there.
+  Double-click an album's picture to see it large, with the other pictures in the album's folders (back
+  cover, booklet pages; also in a `Scans` or `Artwork` folder inside it): ← and → move between them, Esc closes.
 - **Formats**: MP3, AAC and ALAC (M4A), FLAC, Ogg Vorbis, WAV, AIFF, CAF.
 - **Music servers** with the Subsonic or OpenSubsonic API (Navidrome, Gonic, Airsonic and others): albums,
   playlists, search, streaming.

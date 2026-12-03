@@ -321,12 +321,8 @@ fn main_tag(tagged: &mut lofty::file::TaggedFile) -> Result<&mut Tag, String> {
 
 /// The front cover inside the file, or a picture beside it.
 pub fn picture(file: &Path) -> Option<Vec<u8>> {
-    if let Ok(tagged) = lofty::read_from_path(file) {
-        let pictures = || tagged.tags().iter().flat_map(Tag::pictures);
-        let best = pictures().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pictures().next());
-        if let Some(p) = best.filter(|p| u64::try_from(p.data().len()).is_ok_and(|n| n <= MAX_PICTURE)) {
-            return Some(p.data().to_vec());
-        }
+    if let Some(bytes) = embedded_picture(file) {
+        return Some(bytes);
     }
     let dir = file.parent()?;
     for name in ["cover.jpg", "cover.png", "folder.jpg", "front.jpg", "cover.jpeg"] {
@@ -340,6 +336,14 @@ pub fn picture(file: &Path) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// The picture inside the file: its front cover, or else the first it carries.
+pub fn embedded_picture(file: &Path) -> Option<Vec<u8>> {
+    let tagged = lofty::read_from_path(file).ok()?;
+    let pictures = || tagged.tags().iter().flat_map(Tag::pictures);
+    let best = pictures().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pictures().next());
+    best.filter(|p| u64::try_from(p.data().len()).is_ok_and(|n| n <= MAX_PICTURE)).map(|p| p.data().to_vec())
 }
 
 /// How much louder or softer to play a song so that songs sound about as loud as each other: a
