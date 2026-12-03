@@ -41,6 +41,8 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
 - **Add a folder** by copying its songs into the library, or leaving them where they are: then they play from
   there on this computer, and are songs without a file for the others. Settings lists those folders.
 - **Playlists**: ordinary and smart ones (rules with all/any, limit and order), M3U/M3U8 and PLS in, M3U8 out.
+  A smart playlist can also play endlessly: the queue keeps growing from its rules, without the songs just
+  heard, until you choose Stop Adding Songs.
 - **Shared folder**: each computer writes only its own catalogue files
   ([format](docs/library-format.md)). Songs that are still only in the cloud are listed without downloading
   them, and downloaded when played.

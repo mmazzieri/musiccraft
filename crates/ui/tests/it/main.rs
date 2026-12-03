@@ -298,6 +298,30 @@ fn a_long_picture_name_leaves_the_buttons_in_the_window() {
     }
 }
 
+/// A smart playlist played endlessly says so in the queue, which offers to stop adding songs;
+/// stopping leaves the queue as it is.
+#[test]
+fn an_endless_mix_is_shown_in_the_queue_and_can_be_stopped() {
+    let _one = alone();
+    let mut h = window("albums");
+    let id = h
+        .state()
+        .engine
+        .library()
+        .and_then(|l| l.playlists().iter().find(|p| p.smart.is_some()).map(|p| p.id.clone()))
+        .expect("the demonstration has a smart playlist");
+    h.state_mut().engine.run(musiccraft_engine::Command::PlaySmart { id, endless: true }).unwrap();
+    h.state_mut().show_queue = true;
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Adding songs from").next().is_some());
+    let length = h.state().engine.queue.items().len();
+    h.get_by_role_and_label(Role::Button, "Stop Adding Songs").click();
+    h.run_steps(3);
+    assert!(h.state().engine.mix().is_none());
+    assert_eq!(h.state().engine.queue.items().len(), length);
+    assert!(h.query_all_by_label_contains("Adding songs from").next().is_none());
+}
+
 /// The compact player has no room for the viewer: opening it brings the full window back.
 #[test]
 fn the_viewer_leaves_the_compact_player() {
@@ -402,10 +426,18 @@ fn the_album_picture_opens_large_and_closes_with_escape() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         h.run_steps(1);
     }
-    // The picture that arrived changes the layout: one more frame settles the focus.
-    h.run_steps(2);
+    // The picture that arrived changes the layout, and the large picture is read in the
+    // background: the focus settles a few frames later on a busy machine.
+    let close = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused();
+    for _ in 0..50 {
+        if close(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
     assert!(h.query_all_by_label_contains(", 1 of ").next().is_some());
-    assert!(h.get_by_role_and_label(Role::Button, "Close").accesskit_node().is_focused());
+    assert!(close(&h));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(viewing(&h), 0);

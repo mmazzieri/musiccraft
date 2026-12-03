@@ -88,6 +88,15 @@ impl App {
         {
             self.cmd(Command::Play { items, start: 0 });
         }
+        // The queue keeps growing from the rules until the person stops it.
+        if smart
+            && ui
+                .button(self.lang.t("Play Endlessly"))
+                .on_hover_text(self.lang.t("Keeps adding songs that match the rules to the queue"))
+                .clicked()
+        {
+            self.cmd(Command::PlaySmart { id: id.clone(), endless: true });
+        }
         if smart && ui.button(self.lang.t("Edit Rules…")).clicked() {
             let rules = self.engine.library().and_then(|l| l.playlist(&id)).and_then(|p| p.smart.clone());
             self.act(Action::Open(Dialog::smart_edit(&id, name, rules.unwrap_or_default())));

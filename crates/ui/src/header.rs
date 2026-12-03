@@ -430,6 +430,15 @@ impl App {
                 }
             });
         });
+        if let Some(id) = self.engine.mix().map(str::to_owned) {
+            let name = self.engine.library().and_then(|l| l.playlist(&id)).map(|p| p.name.clone()).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.lang.f("Adding songs from {}", &name));
+                if ui.button(self.lang.t("Stop Adding Songs")).clicked() {
+                    self.cmd(Command::MixStop);
+                }
+            });
+        }
         ui.separator();
         let pos = self.engine.queue.position();
         let items = self.engine.queue.items().to_vec();

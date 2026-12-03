@@ -35,6 +35,12 @@ const SCAN_EVERY: Duration = Duration::from_secs(900);
 const MOST_FOLDERS: usize = 64;
 /// The next song is made ready this long before the current one ends.
 const PRELOAD_MS: u64 = 8_000;
+/// An endless mix adds songs when fewer than this are waiting…
+const MIX_LOW: usize = 5;
+/// …this many at a time…
+const MIX_MORE: usize = 10;
+/// …and none of the songs played this many songs ago or less, while others are left.
+const MIX_RECENT: usize = 50;
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 /// A song that was not found is looked for again after this long.
 const FORGET_MS: u64 = 30 * 24 * 3600 * 1000;
@@ -192,6 +198,8 @@ pub struct Engine {
     playing: Option<Playing>,
     /// The player's number, the queue's item and what is played for it.
     preloaded: Option<(u64, Item, Item)>,
+    /// The smart playlist an endless mix keeps adding songs from.
+    mix: Option<String>,
     /// The song to start when its search ends, and whether the queue came to it by itself.
     waiting: Option<(String, String, bool)>,
     searching: HashSet<(String, String)>,
@@ -299,6 +307,7 @@ impl Engine {
             player,
             playing: None,
             preloaded: None,
+            mix: None,
             waiting: None,
             searching: HashSet::new(),
             find: None,
@@ -473,6 +482,8 @@ impl Engine {
 
     fn open_library(&mut self, path: &Path) -> Result<(), String> {
         self.save_now();
+        // Another library has other playlists.
+        self.mix = None;
         let key: String = path.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let keep: String = key.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
         let local = self.dir.join("libraries").join(keep);
@@ -724,6 +735,7 @@ impl Engine {
         while let Ok(e) = self.rx.try_recv() {
             self.event(e);
         }
+        self.top_up();
         self.follow_playback();
         let handed = self.listener.as_mut().map(crate::handoff::Listener::take).unwrap_or_default();
         if !handed.is_empty() {
@@ -1431,6 +1443,7 @@ impl Engine {
 
     /// Goes to the next item; `ended` when the song ended by itself.
     fn advance(&mut self, ended: bool) {
+        self.top_up();
         match self.queue.next_position(ended) {
             Some(n) => {
                 self.queue.go(n);
@@ -1557,6 +1570,32 @@ impl Engine {
         }
     }
 
+    /// The smart playlist an endless mix is adding songs from, if one is.
+    pub fn mix(&self) -> Option<&str> {
+        self.mix.as_deref()
+    }
+
+    /// Adds songs of the endless mix when few are left. A mix whose playlist is gone, or is no
+    /// longer smart, ends, and says so.
+    fn top_up(&mut self) {
+        let Some(id) = self.mix.clone() else { return };
+        if self.queue.upcoming() >= MIX_LOW {
+            return;
+        }
+        let smart = self.lib.as_ref().and_then(|l| l.playlist(&id)).is_some_and(|p| p.smart.is_some());
+        let pool = if smart { self.playlist_items(&id) } else { None };
+        let Some(pool) = pool else {
+            self.mix = None;
+            self.notice("The endless mix ended: its playlist is gone.", "", false);
+            return;
+        };
+        let more = self.queue.mix_more(&pool, MIX_MORE, MIX_RECENT);
+        if !more.is_empty() {
+            let places = self.places(&more);
+            self.queue.append(more, places);
+        }
+    }
+
     pub fn now(&self) -> Now {
         let Some(p) = &self.playing else { return Now::default() };
         let mut now = Now {
@@ -1654,11 +1693,37 @@ impl Engine {
         let done = Ok(Value::Null);
         match command {
             Command::Play { items, start } => {
+                self.mix = None;
                 let places = self.places(&items);
                 self.queue.set(items, places, start);
                 self.start();
             }
-            Command::PlayFiles { paths } => return self.play_files(paths),
+            Command::PlayFiles { paths } => {
+                self.mix = None;
+                return self.play_files(paths);
+            }
+            Command::PlaySmart { id, endless } => {
+                let lib = self.lib.as_ref().ok_or("no library is open")?;
+                if lib.playlist(&id).is_none_or(|p| p.smart.is_none()) {
+                    return Err("there is no such smart playlist in the library".to_owned());
+                }
+                let items = self.playlist_items(&id).unwrap_or_default();
+                if items.is_empty() {
+                    return Err("no song matches the playlist's rules".to_owned());
+                }
+                if endless {
+                    self.queue.set(Vec::new(), Vec::new(), 0);
+                    self.mix = Some(id);
+                    self.top_up();
+                    self.start();
+                } else {
+                    self.mix = None;
+                    let places = self.places(&items);
+                    self.queue.set(items, places, 0);
+                    self.start();
+                }
+            }
+            Command::MixStop => self.mix = None,
             Command::PlayPause => self.play_pause(),
             Command::Stop => self.stop(),
             Command::Next => {
@@ -1765,7 +1830,11 @@ impl Engine {
                 }
                 self.start();
             }
-            Command::QueueClear => self.queue.clear_upcoming(),
+            Command::QueueClear => {
+                // Emptied by the person: an endless mix would fill it again at once.
+                self.mix = None;
+                self.queue.clear_upcoming();
+            }
             Command::Love { ids, on } => {
                 let lib = self.lib_mut()?;
                 for id in &ids {
@@ -2012,6 +2081,7 @@ impl Engine {
                 return Ok(json!({
                     "item": n.item, "meta": n.meta, "status": format!("{:?}", n.status).to_lowercase(),
                     "position_ms": n.position_ms, "via": n.via, "stream_title": n.stream_title,
+                    "mix": self.mix,
                 }));
             }
             Command::Info => {
@@ -2567,6 +2637,7 @@ mod tests {
     use super::{Engine, NowStatus};
     use crate::command::{Command, TagEdit};
     use musiccraft_library::query::Sort;
+    use musiccraft_library::smart::Rules;
     use musiccraft_library::{Item, Meta, Source};
     use musiccraft_services::subsonic::Server;
     use std::path::PathBuf;
@@ -2888,6 +2959,54 @@ mod tests {
         assert_eq!(songs(&mut e, "").len(), 3, "the songs stay");
         assert!(e.library().unwrap().file(&id).is_none());
         assert!(e.library().unwrap().track(&id).unwrap().presence.needs_service());
+    }
+
+    /// An endless mix keeps the queue going from a smart playlist's rules, never brings back a
+    /// song within the recent window while others are left, stops adding on request, and ends,
+    /// saying so, when its playlist is deleted.
+    #[test]
+    fn an_endless_mix_keeps_the_queue_going() {
+        let (root, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.settle(Duration::from_secs(30));
+        let n = super::MIX_RECENT + 20;
+        for i in 0..n {
+            let (title, artist) = (format!("Brano {i}"), "Ada Verdi".to_owned());
+            e.run(Command::SongAdd { title, artist, album: String::new() }).unwrap();
+        }
+        let list = e.run(Command::SmartNew { name: "Tutto".into(), rules: Rules::default() }).unwrap();
+        let id = list["id"].as_str().unwrap().to_owned();
+        let plain = e.run(Command::PlaylistNew { name: "Mia".into(), items: Vec::new() }).unwrap();
+        let plain = plain["id"].as_str().unwrap().to_owned();
+        assert!(e.run(Command::PlaySmart { id: plain, endless: true }).is_err(), "only a smart playlist");
+        e.run(Command::PlaySmart { id: id.clone(), endless: true }).unwrap();
+        assert_eq!(e.mix(), Some(id.as_str()));
+        for _ in 0..(3 * n) {
+            e.run(Command::Next).unwrap();
+            e.tick();
+            assert!(e.queue.upcoming() > 0, "the queue never runs out");
+        }
+        let played: Vec<&Item> = e.queue.items().iter().take(e.queue.position() + 1).collect();
+        assert!(played.len() > 2 * n);
+        for w in played.windows(super::MIX_RECENT + 1) {
+            let last = w.last().unwrap();
+            assert!(!w[..w.len() - 1].contains(last), "no song comes back within the recent window");
+        }
+        e.run(Command::MixStop).unwrap();
+        let length = e.queue.items().len();
+        e.run(Command::QueueGo { index: length - 1 }).unwrap();
+        e.tick();
+        assert_eq!(e.queue.items().len(), length, "stopped: nothing more is added, the queue stays");
+        e.run(Command::PlaySmart { id: id.clone(), endless: true }).unwrap();
+        e.run(Command::PlaylistDelete { id }).unwrap();
+        e.notices.clear();
+        while e.queue.upcoming() >= super::MIX_LOW {
+            let next = e.queue.position() + 1;
+            e.run(Command::QueueGo { index: next }).unwrap();
+        }
+        e.tick();
+        assert!(e.mix().is_none());
+        assert!(e.notices.iter().any(|n| n.text.contains("endless mix ended")));
     }
 
     /// Files below a folder.
