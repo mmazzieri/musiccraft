@@ -320,6 +320,7 @@ fn an_endless_mix_is_shown_in_the_queue_and_can_be_stopped() {
     assert!(h.state().engine.mix().is_none());
     assert_eq!(h.state().engine.queue.items().len(), length);
     assert!(h.query_all_by_label_contains("Adding songs from").next().is_none());
+    assert!(h.query_all_by_label_contains("No more songs are added").next().is_some(), "said aloud too");
 }
 
 /// The compact player has no room for the viewer: opening it brings the full window back.

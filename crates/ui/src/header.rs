@@ -436,6 +436,8 @@ impl App {
                 ui.label(self.lang.f("Adding songs from {}", &name));
                 if ui.button(self.lang.t("Stop Adding Songs")).clicked() {
                     self.cmd(Command::MixStop);
+                    // The line goes away; this says why, also to a screen reader.
+                    self.tell("No more songs are added to the queue.");
                 }
             });
         }

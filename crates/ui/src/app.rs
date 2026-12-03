@@ -510,7 +510,7 @@ impl App {
         }
     }
 
-    fn tell(&mut self, text: &str) {
+    pub(crate) fn tell(&mut self, text: &str) {
         self.engine.notices.retain(|n| n.text != text);
         self.engine.notices.push(musiccraft_engine::core::Notice {
             text: text.to_owned(),
