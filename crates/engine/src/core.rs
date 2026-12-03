@@ -204,8 +204,9 @@ pub struct Engine {
     /// The songs that started last, oldest first, at most `MIX_RECENT`: what an endless mix keeps
     /// back, whatever the person did to the queue.
     played: Vec<Item>,
-    /// Library revision, queue length and position when the mix last found nothing to add.
-    mix_tried: Option<(u64, usize, usize)>,
+    /// Library revision, queue length and position, and the minute, when the mix last found
+    /// nothing to add: rules on days since added or played change their answer with time alone.
+    mix_tried: Option<(u64, usize, usize, u64)>,
     /// The song to start when its search ends, and whether the queue came to it by itself.
     waiting: Option<(String, String, bool)>,
     searching: HashSet<(String, String)>,
@@ -1601,9 +1602,9 @@ impl Engine {
         if self.queue.upcoming() >= MIX_LOW {
             return;
         }
-        // Nothing to add last time, and neither the library nor the queue has changed since:
-        // not worth going through the library again at every frame.
-        let state = (revision, self.queue.items().len(), self.queue.position());
+        // Nothing to add last time, and neither the library nor the queue has changed since, in
+        // the same minute: not worth going through the library again at every frame.
+        let state = (revision, self.queue.items().len(), self.queue.position(), now_ms() / 60_000);
         if self.mix_tried == Some(state) {
             return;
         }
