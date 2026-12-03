@@ -204,6 +204,8 @@ pub struct Engine {
     /// The songs that started last, oldest first, at most `MIX_RECENT`: what an endless mix keeps
     /// back, whatever the person did to the queue.
     played: Vec<Item>,
+    /// Library revision, queue length and position when the mix last found nothing to add.
+    mix_tried: Option<(u64, usize, usize)>,
     /// The song to start when its search ends, and whether the queue came to it by itself.
     waiting: Option<(String, String, bool)>,
     searching: HashSet<(String, String)>,
@@ -313,6 +315,7 @@ impl Engine {
             preloaded: None,
             mix: None,
             played: Vec::new(),
+            mix_tried: None,
             waiting: None,
             searching: HashSet::new(),
             find: None,
@@ -1259,6 +1262,7 @@ impl Engine {
             self.stop();
             return;
         };
+        // Also a song that turns out not to play: the mix must not offer it again at once.
         self.started(&item);
         let meta = self.meta(&item);
         let way = match self.way(&item) {
@@ -1587,7 +1591,9 @@ impl Engine {
     fn top_up(&mut self) {
         let Some(id) = self.mix.clone() else { return };
         // Checked first, so that a playlist deleted or made plain ends the mix at once.
-        let Some(rules) = self.lib.as_ref().and_then(|l| l.playlist(&id)).and_then(|p| p.smart.clone()) else {
+        let Some((rules, revision)) =
+            self.lib.as_ref().and_then(|l| Some((l.playlist(&id)?.smart.clone()?, l.revision())))
+        else {
             self.mix = None;
             self.notice("The endless mix ended: its playlist is gone.", "", false);
             return;
@@ -1595,12 +1601,25 @@ impl Engine {
         if self.queue.upcoming() >= MIX_LOW {
             return;
         }
-        let pool = self.mix_pool(&rules);
-        let more = self.queue.mix_more(&pool, MIX_MORE, &self.played);
-        if !more.is_empty() {
-            let places = self.places(&more);
-            self.queue.append(more, places);
+        // Nothing to add last time, and neither the library nor the queue has changed since:
+        // not worth going through the library again at every frame.
+        let state = (revision, self.queue.items().len(), self.queue.position());
+        if self.mix_tried == Some(state) {
+            return;
         }
+        let pool = self.mix_pool(&rules);
+        let mut more = self.queue.mix_more(&pool, MIX_MORE, &self.played);
+        // The rules match only the song playing: it comes again after itself.
+        if more.is_empty() && self.queue.upcoming() == 0 {
+            more = self.queue.current().filter(|c| pool.contains(c)).cloned().into_iter().collect();
+        }
+        if more.is_empty() {
+            self.mix_tried = Some(state);
+            return;
+        }
+        self.mix_tried = None;
+        let places = self.places(&more);
+        self.queue.append(more, places);
     }
 
     /// Every song that matches the rules: the playlist's limit is for the playlist, not the mix.
@@ -1739,6 +1758,7 @@ impl Engine {
                 if endless {
                     self.queue.set(Vec::new(), Vec::new(), 0);
                     self.mix = Some(id);
+                    self.mix_tried = None;
                     self.top_up();
                     self.start();
                 } else {
@@ -2663,6 +2683,7 @@ mod tests {
     use super::{Engine, NowStatus, Rules};
     use crate::command::{Command, TagEdit};
     use musiccraft_library::query::Sort;
+    use musiccraft_library::smart::{Field, Op, Rule};
     use musiccraft_library::{Item, Meta, Source};
     use musiccraft_services::subsonic::Server;
     use std::path::PathBuf;
@@ -3042,6 +3063,23 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert!(ids.len() > 3, "more songs than the playlist's limit");
+
+        // Rules that match one song only: it comes again after itself, and the queue goes on.
+        let rule = Rule { field: Field::Artist, op: Op::Is, value: "Bruno Neri".into() };
+        let one = Rules { rules: vec![rule], ..Rules::default() };
+        let song = e.run(Command::SongAdd { title: "Unico".into(), artist: "Bruno Neri".into(), album: String::new() });
+        let song = song.unwrap()["ids"][0].as_str().unwrap().to_owned();
+        let only = e.run(Command::SmartNew { name: "Uno".into(), rules: one }).unwrap();
+        let only = only["id"].as_str().unwrap().to_owned();
+        e.run(Command::PlaySmart { id: only, endless: true }).unwrap();
+        for _ in 0..3 {
+            let before = e.queue.position();
+            e.run(Command::Next).unwrap();
+            e.tick();
+            assert!(e.queue.position() > before, "the queue goes on");
+            assert_eq!(e.queue.current().map(|i| i.id.as_str()), Some(song.as_str()));
+        }
+        assert!(e.mix().is_some());
     }
 
     /// Files below a folder.

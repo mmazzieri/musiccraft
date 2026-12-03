@@ -382,7 +382,7 @@ impl App {
         for a in std::mem::take(&mut self.actions) {
             match a {
                 Action::Run(c) => {
-                    let play = matches!(c, Command::Play { .. });
+                    let play = matches!(c, Command::Play { .. } | Command::PlaySmart { .. });
                     match self.engine.run(c) {
                         Ok(_) if play => self.played_from = Some(self.view.clone()),
                         Ok(_) => {}
