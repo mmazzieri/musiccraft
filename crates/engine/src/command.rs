@@ -36,6 +36,16 @@ pub enum Command {
     PlayFiles {
         paths: Vec<PathBuf>,
     },
+    /// Plays a smart playlist. With `endless`, the queue keeps growing from its rules: when few
+    /// songs are left, more are added in a random order, none of those just played while others
+    /// are left; the playlist's own order and limit do not apply.
+    PlaySmart {
+        id: String,
+        #[serde(default)]
+        endless: bool,
+    },
+    /// Stops adding songs to the queue from an endless mix; the queue stays as it is.
+    MixStop,
     PlayPause,
     Stop,
     Next,

@@ -382,9 +382,14 @@ impl App {
         for a in std::mem::take(&mut self.actions) {
             match a {
                 Action::Run(c) => {
-                    let play = matches!(c, Command::Play { .. });
+                    // An endless mix is started from the sidebar, whatever view is open.
+                    let from = match &c {
+                        Command::Play { .. } => Some(self.view.clone()),
+                        Command::PlaySmart { id, .. } => Some(View::Playlist(id.clone())),
+                        _ => None,
+                    };
                     match self.engine.run(c) {
-                        Ok(_) if play => self.played_from = Some(self.view.clone()),
+                        Ok(_) if from.is_some() => self.played_from = from,
                         Ok(_) => {}
                         Err(e) => self.engine.error("{}", &e),
                     }
@@ -510,7 +515,7 @@ impl App {
         }
     }
 
-    fn tell(&mut self, text: &str) {
+    pub(crate) fn tell(&mut self, text: &str) {
         self.engine.notices.retain(|n| n.text != text);
         self.engine.notices.push(musiccraft_engine::core::Notice {
             text: text.to_owned(),

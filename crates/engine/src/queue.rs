@@ -302,6 +302,29 @@ impl Queue {
         }
     }
 
+    /// How many songs are waiting after the current one.
+    pub fn upcoming(&self) -> usize {
+        self.items.len().saturating_sub(self.pos + 1)
+    }
+
+    /// Up to `count` songs of `pool`, in a random order, to keep an endless mix going: none that
+    /// is already waiting or playing, and none of `heard` (oldest first) while others are left.
+    pub fn mix_more(&mut self, pool: &[Item], count: usize, heard: &[Item]) -> Vec<Item> {
+        // Short: a few songs waiting in a mix's queue.
+        let waiting: Vec<&Item> = self.items.iter().skip(self.pos).collect();
+        let fresh: Vec<Item> = pool.iter().filter(|i| !waiting.contains(i)).cloned().collect();
+        let (mut chosen, mut older): (Vec<Item>, Vec<Item>) = fresh.into_iter().partition(|i| !heard.contains(i));
+        // A result smaller than the window: what was heard longest ago comes back first.
+        older.sort_by_cached_key(|i| heard.iter().position(|h| h == i).unwrap_or(0));
+        for i in (1..chosen.len()).rev() {
+            let j = self.below(i + 1);
+            chosen.swap(i, j);
+        }
+        chosen.extend(older);
+        chosen.truncate(count);
+        chosen
+    }
+
     /// Takes out everything after the current song.
     pub fn clear_upcoming(&mut self) {
         self.items.truncate(self.pos + 1);
@@ -322,6 +345,23 @@ mod tests {
 
     fn ids(q: &Queue) -> Vec<String> {
         q.items().iter().map(|i| i.id.clone()).collect()
+    }
+
+    /// The songs added to an endless mix are never ones already waiting; those heard recently
+    /// come only when nothing else is left, the longest ago first.
+    #[test]
+    fn a_mix_adds_what_is_not_waiting_nor_just_heard() {
+        let mut q = Queue::new(ShuffleMode::Off, Repeat::Off);
+        let pool = items(6);
+        q.set(pool[..4].to_vec(), Vec::new(), 0);
+        q.go(2);
+        // Waiting: 2 and 3; heard: 1 and 0, 1 longest ago.
+        let heard = [pool[1].clone(), pool[0].clone()];
+        let more: Vec<String> = q.mix_more(&pool, 10, &heard).iter().map(|i| i.id.clone()).collect();
+        assert_eq!(more.len(), 4);
+        assert!(!more.contains(&"2".to_owned()) && !more.contains(&"3".to_owned()));
+        assert_eq!(more[2..], ["1".to_owned(), "0".to_owned()]);
+        assert!(q.mix_more(&pool[2..4], 10, &heard).is_empty(), "everything is waiting already");
     }
 
     /// Shuffling keeps the current song playing and every song once; turning it off brings the
