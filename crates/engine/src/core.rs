@@ -1454,6 +1454,10 @@ impl Engine {
 
     /// Goes to the next item; `ended` when the song ended by itself.
     fn advance(&mut self, ended: bool) {
+        // About to run out: look again, whatever was found earlier in this minute.
+        if self.queue.upcoming() == 0 {
+            self.mix_tried = None;
+        }
         self.top_up();
         match self.queue.next_position(ended) {
             Some(n) => {
