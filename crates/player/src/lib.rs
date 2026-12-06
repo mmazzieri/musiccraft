@@ -313,6 +313,8 @@ struct Thread {
     output: Option<String>,
     /// The open device is the default one, standing in for the output chosen.
     standing_in: bool,
+    /// The song that, when it was installed, took the choice pressed while it was opening.
+    took_choice: Option<u64>,
 }
 
 impl Thread {
@@ -333,6 +335,7 @@ impl Thread {
             cancel: stream::Cancel::default(),
             output: None,
             standing_in: false,
+            took_choice: None,
         }
     }
 
@@ -476,9 +479,10 @@ impl Thread {
     }
 
     /// Whether a press made while song `during` was opening was already taken by that song, now
-    /// installed.
+    /// installed. When the song was installed without reading the choice (a stop came between),
+    /// the command still counts.
     fn taken(&self, during: Option<u64>) -> bool {
-        during.is_some_and(|n| self.player.is_some() && self.current == n)
+        during.is_some_and(|n| self.player.is_some() && self.current == n && self.took_choice == Some(n))
     }
 
     /// While a song is being opened: whether it waits, paused, once it is open. A pause or a play
@@ -533,7 +537,9 @@ impl Thread {
             // The newest choice made while it was opening, read and published under one lock so
             // that a press meanwhile is not lost.
             let mut s = lock(&self.state);
-            let paused = if s.current == o.number && s.status == Status::Loading { s.opens_paused } else { paused };
+            let took = s.current == o.number && s.status == Status::Loading;
+            self.took_choice = took.then_some(o.number);
+            let paused = if took { s.opens_paused } else { paused };
             if paused {
                 player.pause();
             } else {
