@@ -184,11 +184,22 @@ impl Player {
     }
 
     pub fn play(&self) {
+        self.mark_opening(false);
         self.send(Cmd::Play);
     }
 
     pub fn pause(&self) {
+        self.mark_opening(true);
         self.send(Cmd::Pause);
+    }
+
+    /// While a song is opening, the state shows a pause or a play at once, before the audio thread
+    /// takes the command, so that a second Play/Pause right after reads it.
+    fn mark_opening(&self, paused: bool) {
+        let mut s = lock(&self.state);
+        if s.status == Status::Loading {
+            s.opens_paused = paused;
+        }
     }
 
     pub fn seek(&self, to: Duration) {
