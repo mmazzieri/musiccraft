@@ -113,6 +113,7 @@ pub fn place(music: &Path, file: &Path) -> Result<(PathBuf, bool), String> {
         let target = dir.join(if n == 1 { format!("{base}.{ext}") } else { format!("{base} ({n}).{ext}") });
         if target.exists() {
             if same_bytes(file, &target).unwrap_or(false) {
+                copy_lyrics(file, &target);
                 return Ok((target, false));
             }
             continue;
@@ -125,14 +126,21 @@ pub fn place(music: &Path, file: &Path) -> Result<(PathBuf, bool), String> {
             std::fs::remove_file(&part).ok();
             return Err(e.to_string());
         }
-        // Timed lyrics beside the song go with it; without them the song still plays.
-        let lrc = file.with_extension("lrc");
-        if lrc.is_file() && !target.with_extension("lrc").exists() {
-            std::fs::copy(&lrc, target.with_extension("lrc")).ok();
-        }
+        copy_lyrics(file, &target);
         return Ok((target, true));
     }
     Err("too many files with this name".to_owned())
+}
+
+/// Timed lyrics beside the song go with it, also when the song was copied before them, and never
+/// over lyrics that are there already. Without them the song still plays, so a failure is let go.
+fn copy_lyrics(file: &Path, target: &Path) {
+    let to = target.with_extension("lrc");
+    if let Some(lrc) = crate::tags::lrc_sidecar(file)
+        && std::fs::symlink_metadata(&to).is_err()
+    {
+        std::fs::copy(&lrc, &to).ok();
+    }
 }
 
 /// The path below the music folder, as the library writes it.

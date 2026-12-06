@@ -288,11 +288,30 @@ pub fn timed_lyrics(file: &Path) -> Vec<crate::lrc::Line> {
 /// The text of `<song>.lrc` beside the song, read up to [`crate::lrc::MAX_TEXT`] bytes.
 fn lrc_beside(file: &Path) -> Option<String> {
     use std::io::Read;
-    let beside = file.with_extension("lrc");
+    let beside = lrc_sidecar(file)?;
     let reader = std::fs::File::open(beside).ok()?;
     let mut bytes = Vec::new();
     reader.take(crate::lrc::MAX_TEXT as u64).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The `.lrc` file beside a song, when it is an ordinary file with no other name: not a link to
+/// a file elsewhere, and not a pipe or a device that would keep a read waiting.
+pub(crate) fn lrc_sidecar(file: &Path) -> Option<std::path::PathBuf> {
+    let beside = file.with_extension("lrc");
+    let meta = std::fs::symlink_metadata(&beside).ok()?;
+    (meta.file_type().is_file() && !other_names(&meta)).then_some(beside)
+}
+
+#[cfg(unix)]
+fn other_names(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn other_names(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// The lines of the first `SYLT` frame of an MP3 file that holds lyrics timed in milliseconds.
@@ -562,6 +581,28 @@ mod tests {
         assert_eq!(lines.len(), 2);
         std::fs::write(file.with_extension("lrc"), "[00:03.00]Dal file accanto").unwrap();
         assert_eq!(timed_lyrics(&file)[0].text, "Dal file accanto");
+        // Copied with the song into the library, also when the song was there already.
+        let music = dir.path().join("music");
+        let (placed, _) = crate::import::place(&music, &file).unwrap();
+        assert!(placed.with_extension("lrc").is_file());
+        std::fs::remove_file(placed.with_extension("lrc")).unwrap();
+        crate::import::place(&music, &file).unwrap();
+        assert_eq!(timed_lyrics(&placed)[0].text, "Dal file accanto");
+        // A link standing for the lyrics file is neither read nor copied.
+        #[cfg(unix)]
+        {
+            let away = dir.path().join("away.txt");
+            std::fs::write(&away, "[00:01.00]Da fuori").unwrap();
+            std::fs::remove_file(file.with_extension("lrc")).unwrap();
+            std::os::unix::fs::symlink(&away, file.with_extension("lrc")).unwrap();
+            assert_eq!(timed_lyrics(&file)[0].text, "Dal fotogramma");
+            std::fs::remove_file(file.with_extension("lrc")).unwrap();
+            std::fs::hard_link(&away, file.with_extension("lrc")).unwrap();
+            assert_eq!(timed_lyrics(&file)[0].text, "Dal fotogramma");
+            std::fs::remove_file(placed.with_extension("lrc")).unwrap();
+            crate::import::place(&music, &file).unwrap();
+            assert!(!placed.with_extension("lrc").exists());
+        }
         let plain = dir.path().join("plain.wav");
         wav(&plain);
         write_lyrics(&plain, "Solo parole").unwrap();

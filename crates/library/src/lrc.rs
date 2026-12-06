@@ -76,13 +76,16 @@ pub fn from_pieces(pieces: &[(u32, String)]) -> Vec<Line> {
             if lines.len() >= MAX_LINES {
                 break;
             }
-            lines.push(Line { ms: u64::from(*ms).min(MAX_MS), text: clean(words) });
+            lines.push(Line { ms: u64::from(*ms).min(MAX_MS), text: cut(words, MAX_LINE_CHARS * 4).to_owned() });
         } else if let Some(last) = lines.last_mut()
-            && last.text.chars().count() < MAX_LINE_CHARS
+            && last.text.len() < MAX_LINE_CHARS * 4
         {
-            last.text.push_str(words);
-            last.text = clean(&last.text);
+            // Joined as they are, spaces included: the line is cleaned once it is whole.
+            last.text.push_str(cut(piece.trim_matches(['\n', '\r', '\0']), MAX_LINE_CHARS * 4));
         }
+    }
+    for line in &mut lines {
+        line.text = clean(&line.text);
     }
     lines.sort_by_key(|l| l.ms);
     lines
@@ -123,12 +126,15 @@ fn timestamp(tag: &str) -> Option<u64> {
 /// A line's words without the times of single words (`<mm:ss.xx>`, enhanced LRC), trimmed and
 /// cut to a reasonable length.
 fn clean(words: &str) -> String {
+    // A line longer than this is cut anyway, and every search below looks only a few bytes ahead,
+    // so the work stays in proportion to the line.
     let mut out = String::new();
-    let mut rest = words;
+    let mut rest = cut(words, MAX_LINE_CHARS * 4);
     while let Some(start) = rest.find('<') {
         out.push_str(rest.get(..start).unwrap_or(""));
         let after = rest.get(start + 1..).unwrap_or("");
-        match after.find('>') {
+        // A word's time is short: `mmmm:ss.xxx` at most.
+        match cut(after, 12).find('>') {
             Some(end) if timestamp(after.get(..end).unwrap_or("")).is_some() => {
                 rest = after.get(end + 1..).unwrap_or("");
             }
@@ -191,6 +197,9 @@ mod tests {
         let long = format!("[00:01]{}", "é".repeat(10_000));
         assert!(parse(&long)[0].text.chars().count() <= MAX_LINE_CHARS);
         assert!(parse("[\u{301}:\u{301}]x\n[:]\n[0:]\n[:0]").is_empty());
+        // A flood of `<` with no `>` is cut before it is searched.
+        let opens = from_pieces(&[(0, "<".repeat(1 << 20))]);
+        assert!(opens[0].text.chars().count() <= MAX_LINE_CHARS);
     }
 
     /// A SYLT frame with whole lines, and one with syllables joined back into lines.
@@ -201,6 +210,8 @@ mod tests {
         let syllables =
             [(1000, "Can".to_owned()), (1200, "zo".to_owned()), (1400, "ne".to_owned()), (2000, "\nAl".to_owned())];
         assert_eq!(texts(&from_pieces(&syllables)), [(1000, "Canzone"), (2000, "Al")]);
+        let words = [(1000, "Hel".to_owned()), (1200, "lo ".to_owned()), (1400, "world".to_owned())];
+        assert_eq!(texts(&from_pieces(&words)), [(1000, "Hello world")]);
     }
 
     /// The current line is the last one that has started.

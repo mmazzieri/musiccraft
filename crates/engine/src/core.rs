@@ -2101,8 +2101,13 @@ impl Engine {
             }
             Command::Lyrics { id } => {
                 let lib = self.lib_mut()?;
-                let lyrics = lib.lyrics(&id).map_err(text)?;
                 let timed = lib.timed_lyrics(&id).map_err(text)?;
+                // Timed lyrics beside a file come even when its tags cannot be read.
+                let lyrics = match lib.lyrics(&id) {
+                    Ok(lyrics) => lyrics,
+                    Err(_) if !timed.is_empty() => String::new(),
+                    Err(e) => return Err(text(e)),
+                };
                 return Ok(json!({ "lyrics": lyrics, "timed": timed }));
             }
             Command::AlbumPictures { id } => {

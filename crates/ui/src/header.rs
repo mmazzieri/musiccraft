@@ -494,10 +494,15 @@ impl App {
         let fresh = self.lyrics.as_ref().is_some_and(|(i, r, _)| *i == id && *r == revision);
         if !fresh {
             let read = match self.engine.library() {
-                Some(lib) => lib
-                    .lyrics(&id)
-                    .map_err(|e| e.to_string())
-                    .map(|plain| crate::app::Lyrics { plain, timed: lib.timed_lyrics(&id).unwrap_or_default() }),
+                Some(lib) => {
+                    let timed = lib.timed_lyrics(&id).unwrap_or_default();
+                    match lib.lyrics(&id) {
+                        Ok(plain) => Ok(crate::app::Lyrics { plain, timed }),
+                        // Timed lyrics beside a file show even when its tags cannot be read.
+                        Err(_) if !timed.is_empty() => Ok(crate::app::Lyrics { plain: String::new(), timed }),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
                 None => Err(String::new()),
             };
             self.lyrics = Some((id.clone(), revision, read));
