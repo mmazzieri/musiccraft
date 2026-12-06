@@ -133,15 +133,19 @@ pub fn place(music: &Path, file: &Path) -> Result<(PathBuf, bool), String> {
 }
 
 /// Timed lyrics beside the song go with it, also when the song was copied before them, and never
-/// over lyrics that are there already. Without them the song still plays, so a failure is let go.
+/// over lyrics that are there already. Only as much is copied as is ever read of it, however big
+/// the file is or grows during the copy. Without them the song still plays, so a failure is let go.
 fn copy_lyrics(file: &Path, target: &Path) {
+    use std::io::Read;
     let to = target.with_extension("lrc");
-    // Only as much as is ever read of it: a bigger file is not lyrics.
-    if let Some(lrc) = crate::tags::lrc_sidecar(file)
-        && std::fs::metadata(&lrc).is_ok_and(|m| m.len() <= crate::lrc::MAX_TEXT as u64)
-        && std::fs::symlink_metadata(&to).is_err()
-    {
-        std::fs::copy(&lrc, &to).ok();
+    let Some(lrc) = crate::tags::lrc_sidecar(file) else { return };
+    if std::fs::symlink_metadata(&to).is_ok() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&lrc).and_then(|f| f.take(crate::lrc::MAX_TEXT as u64).read_to_end(&mut bytes));
+    if read.is_ok() {
+        std::fs::write(&to, &bytes).ok();
     }
 }
 

@@ -79,6 +79,10 @@ pub fn from_pieces(pieces: &[(u32, String)]) -> Vec<Line> {
             if lines.len() >= MAX_LINES {
                 break;
             }
+            // The line before is whole now: cleaned at once, so only one raw line is held.
+            if let Some(last) = lines.last_mut() {
+                last.text = clean(&last.text);
+            }
             lines.push(Line { ms: u64::from(*ms).min(MAX_MS), text: cut(words, MAX_RAW_LINE).to_owned() });
         } else if let Some(last) = lines.last_mut()
             && last.text.len() < MAX_RAW_LINE
@@ -88,8 +92,8 @@ pub fn from_pieces(pieces: &[(u32, String)]) -> Vec<Line> {
             last.text.push_str(cut(piece.trim_matches(['\n', '\r', '\0']), room));
         }
     }
-    for line in &mut lines {
-        line.text = clean(&line.text);
+    if let Some(last) = lines.last_mut() {
+        last.text = clean(&last.text);
     }
     lines.sort_by_key(|l| l.ms);
     lines
@@ -130,14 +134,11 @@ fn timestamp(tag: &str) -> Option<u64> {
 /// A line's words without the times of single words (`<mm:ss.xx>`, enhanced LRC), trimmed and
 /// cut to a reasonable length.
 fn clean(words: &str) -> String {
-    // Each byte is looked at a bounded number of times (the search for `>` looks only a few bytes
-    // ahead), and the reading stops once there is more text than a line keeps.
+    // The raw line is capped, and each byte is looked at a bounded number of times (the search for
+    // `>` looks only a few bytes ahead), so the work stays linear.
     let mut out = String::new();
     let mut rest = cut(words, MAX_RAW_LINE);
     while let Some(start) = rest.find('<') {
-        if out.len() > MAX_LINE_CHARS * 4 {
-            break;
-        }
         out.push_str(rest.get(..start).unwrap_or(""));
         let after = rest.get(start + 1..).unwrap_or("");
         // A word's time is short: `mmmm:ss.xxx` at most.
@@ -210,6 +211,8 @@ mod tests {
         // The limit counts the words, not their times.
         let timed = parse(&format!("[00:00]{}", "<00:01.00>a".repeat(300)));
         assert_eq!(timed[0].text, "a".repeat(300));
+        let spaced = parse(&format!("[00:00]{}", "a         <00:01.00>".repeat(250)));
+        assert!(!spaced[0].text.contains('<'));
     }
 
     /// A SYLT frame with whole lines, and one with syllables joined back into lines.
