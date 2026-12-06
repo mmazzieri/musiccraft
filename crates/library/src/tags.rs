@@ -269,6 +269,60 @@ pub fn lyrics(file: &Path) -> Result<String, String> {
     Ok(found.get(..end).unwrap_or("").replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+/// The timed lyrics of a song, empty when it has none: from an `.lrc` file beside it with the
+/// same name, else the file's ID3 `SYLT` frame, else LRC text kept as its plain lyrics.
+pub fn timed_lyrics(file: &Path) -> Vec<crate::lrc::Line> {
+    if let Some(text) = lrc_beside(file) {
+        let lines = crate::lrc::parse(&text);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+    let lines = sylt(file);
+    if !lines.is_empty() {
+        return lines;
+    }
+    lyrics(file).map(|t| crate::lrc::parse(&t)).unwrap_or_default()
+}
+
+/// The text of `<song>.lrc` beside the song, read up to [`crate::lrc::MAX_TEXT`] bytes.
+fn lrc_beside(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let beside = file.with_extension("lrc");
+    let reader = std::fs::File::open(beside).ok()?;
+    let mut bytes = Vec::new();
+    reader.take(crate::lrc::MAX_TEXT as u64).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The lines of the first `SYLT` frame of an MP3 file that holds lyrics timed in milliseconds.
+fn sylt(file: &Path) -> Vec<crate::lrc::Line> {
+    use lofty::config::ParseOptions;
+    use lofty::id3::v2::{Frame, SyncTextContentType, SynchronizedTextFrame, TimestampFormat};
+    let is_mp3 = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    if !is_mp3 {
+        return Vec::new();
+    }
+    let Ok(mut reader) = std::fs::File::open(file) else { return Vec::new() };
+    let Ok(mpeg) = lofty::mpeg::MpegFile::read_from(&mut reader, ParseOptions::new()) else { return Vec::new() };
+    let Some(tag) = mpeg.id3v2() else { return Vec::new() };
+    for frame in tag {
+        if frame.id_str() != "SYLT" {
+            continue;
+        }
+        let flags = frame.flags();
+        let Frame::Binary(binary) = frame else { continue };
+        let Ok(timed) = SynchronizedTextFrame::parse(&binary.data, flags) else { continue };
+        if timed.timestamp_format == TimestampFormat::MS && timed.content_type == SyncTextContentType::Lyrics {
+            let lines = crate::lrc::from_pieces(&timed.content);
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// Writes the lyrics into the file's own tags; empty text takes them away.
 pub fn write_lyrics(file: &Path, text: &str) -> Result<(), String> {
     if text.len() > MAX_LYRICS {
@@ -430,7 +484,7 @@ fn mp4_itunnorm(file: &Path) -> Option<(f32, Option<f32>)> {
 mod tests {
     use super::{
         agreed, factor, fraction_stars, from_path, itunnorm, leveling, lyrics, parse_db, popm_stars, read, read_rated,
-        vorbis_stars, write_lyrics,
+        timed_lyrics, vorbis_stars, write_lyrics,
     };
     use lofty::config::WriteOptions;
     use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
@@ -469,6 +523,49 @@ mod tests {
         write_lyrics(&file, "").unwrap();
         assert_eq!(lyrics(&file).unwrap(), "");
         assert_eq!(read(&file, "song.wav").unwrap().title, "Titolo vero");
+    }
+
+    /// Timed lyrics come from a `.lrc` file beside the song first, then from the file's `SYLT`
+    /// frame, then from LRC text kept as plain lyrics; a plain text gives none.
+    #[test]
+    fn timed_lyrics_come_from_beside_the_file_or_from_its_tags() {
+        use lofty::TextEncoding;
+        use lofty::id3::v2::{BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType};
+        use lofty::id3::v2::{SynchronizedTextFrame, TimestampFormat};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.mp3");
+        // Ten silent MPEG-1 layer III frames, 128 kbit/s at 44.1 kHz.
+        let mut bytes = Vec::new();
+        for _ in 0..10 {
+            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            bytes.extend(std::iter::repeat_n(0u8, 413));
+        }
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(timed_lyrics(&file).is_empty());
+        write_lyrics(&file, "[00:02.00]Dal testo").unwrap();
+        assert_eq!(timed_lyrics(&file)[0].text, "Dal testo");
+        let content = vec![(1000, "Dal fotogramma".to_owned()), (4000, "\nSeconda".to_owned())];
+        let sylt = SynchronizedTextFrame::new(
+            TextEncoding::UTF8,
+            *b"ita",
+            TimestampFormat::MS,
+            SyncTextContentType::Lyrics,
+            None,
+            content,
+        );
+        let mut tag = Id3v2Tag::new();
+        let data = sylt.as_bytes(WriteOptions::default()).unwrap();
+        tag.insert(Frame::Binary(BinaryFrame::new(FrameId::Valid("SYLT".into()), data)));
+        tag.save_to_path(&file, WriteOptions::default()).unwrap();
+        let lines = timed_lyrics(&file);
+        assert_eq!((lines[0].ms, lines[0].text.as_str()), (1000, "Dal fotogramma"));
+        assert_eq!(lines.len(), 2);
+        std::fs::write(file.with_extension("lrc"), "[00:03.00]Dal file accanto").unwrap();
+        assert_eq!(timed_lyrics(&file)[0].text, "Dal file accanto");
+        let plain = dir.path().join("plain.wav");
+        wav(&plain);
+        write_lyrics(&plain, "Solo parole").unwrap();
+        assert!(timed_lyrics(&plain).is_empty());
     }
 
     /// A song whose file is still in the cloud is listed under the artist, album and number its

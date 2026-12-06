@@ -277,7 +277,8 @@ pub enum Command {
     PlaylistSongs {
         id: String,
     },
-    /// The lyrics inside a song's file.
+    /// The lyrics inside a song's file, and its timed lyrics (from an `.lrc` file beside it or its
+    /// tags) when it has them.
     Lyrics {
         id: String,
     },

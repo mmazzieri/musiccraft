@@ -108,6 +108,13 @@ pub enum Action {
     Quit,
 }
 
+/// A song's lyrics: the plain text, and the timed lines when it has them.
+#[derive(Clone, Default)]
+pub(crate) struct Lyrics {
+    pub plain: String,
+    pub timed: Vec<musiccraft_library::lrc::Line>,
+}
+
 pub struct App {
     pub engine: Engine,
     pub lang: Rc<Lang>,
@@ -130,7 +137,9 @@ pub struct App {
     pub show_queue: bool,
     pub show_lyrics: bool,
     /// The lyrics last read: the song, the library's revision then, and what was read.
-    pub(crate) lyrics: Option<(String, u64, Result<String, String>)>,
+    pub(crate) lyrics: Option<(String, u64, Result<Lyrics, String>)>,
+    /// The timed line last brought into view, so that the panel scrolls only when it changes.
+    pub(crate) lyrics_line: Option<usize>,
     pub compact: bool,
     /// Whether the window was last asked to stay above others.
     on_top: bool,
@@ -261,6 +270,7 @@ impl App {
             show_queue: open,
             show_lyrics: lyrics,
             lyrics: None,
+            lyrics_line: None,
             compact: false,
             on_top: false,
             actions: Vec::new(),

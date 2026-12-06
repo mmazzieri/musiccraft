@@ -125,6 +125,11 @@ pub fn place(music: &Path, file: &Path) -> Result<(PathBuf, bool), String> {
             std::fs::remove_file(&part).ok();
             return Err(e.to_string());
         }
+        // Timed lyrics beside the song go with it; without them the song still plays.
+        let lrc = file.with_extension("lrc");
+        if lrc.is_file() && !target.with_extension("lrc").exists() {
+            std::fs::copy(&lrc, target.with_extension("lrc")).ok();
+        }
         return Ok((target, true));
     }
     Err("too many files with this name".to_owned())

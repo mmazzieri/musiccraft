@@ -443,3 +443,24 @@ fn the_album_picture_opens_large_and_closes_with_escape() {
     h.run_steps(3);
     assert_eq!(viewing(&h), 0);
 }
+
+/// A song with timed lyrics shows them line by line, each a button that goes to its point of the
+/// song, in the order they are sung.
+#[test]
+fn timed_lyrics_are_shown_line_by_line() {
+    let _one = alone();
+    let mut h = window("albums");
+    let id = h
+        .state()
+        .engine
+        .library()
+        .and_then(|l| l.tracks().find(|t| t.info.title == "Fold Lines").map(|t| t.id.clone()))
+        .expect("the demonstration has a song with timed lyrics");
+    play(&mut h, &id);
+    h.state_mut().show_lyrics = true;
+    h.run_steps(3);
+    let lines = h.state().engine.library().unwrap().timed_lyrics(&id).unwrap();
+    assert!(lines.len() > 3);
+    let tops: Vec<f32> = lines.iter().map(|l| h.get_by_role_and_label(Role::Button, &l.text).rect().min.y).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "one below the other, in time order: {tops:?}");
+}

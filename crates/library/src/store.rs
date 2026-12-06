@@ -937,6 +937,12 @@ impl Library {
         crate::tags::lyrics(&self.file_here(id)?).map_err(LibraryError::Other)
     }
 
+    /// The timed lyrics of a song: from an `.lrc` file beside it or from its tags; empty when it
+    /// has none.
+    pub fn timed_lyrics(&self, id: &str) -> Result<Vec<crate::lrc::Line>, LibraryError> {
+        Ok(crate::tags::timed_lyrics(&self.file_here(id)?))
+    }
+
     /// Writes a song's lyrics into its file, where other computers read them.
     pub fn set_lyrics(&mut self, id: &str, text: &str) -> Result<(), LibraryError> {
         let file = self.file_here(id)?;
