@@ -104,11 +104,31 @@ pub fn outputs() -> Vec<Output> {
 }
 
 enum Cmd {
-    Load { input: Input, level: Option<Reader>, number: u64, start: Duration, paused: bool },
-    Preload { input: Input, level: Option<Reader>, number: u64 },
-    Opened { number: u64, cancel: stream::Cancel, result: Result<Opened, String> },
-    Play,
-    Pause,
+    Load {
+        input: Input,
+        level: Option<Reader>,
+        number: u64,
+        start: Duration,
+        paused: bool,
+    },
+    Preload {
+        input: Input,
+        level: Option<Reader>,
+        number: u64,
+    },
+    Opened {
+        number: u64,
+        cancel: stream::Cancel,
+        result: Result<Opened, String>,
+    },
+    /// `during`: the song that was opening when the press was made, whose choice the state
+    /// already holds.
+    Play {
+        during: Option<u64>,
+    },
+    Pause {
+        during: Option<u64>,
+    },
     Seek(Duration),
     Volume(f32),
     Stop,
@@ -184,11 +204,25 @@ impl Player {
     }
 
     pub fn play(&self) {
-        self.send(Cmd::Play);
+        let during = self.mark_opening(false);
+        self.send(Cmd::Play { during });
     }
 
     pub fn pause(&self) {
-        self.send(Cmd::Pause);
+        let during = self.mark_opening(true);
+        self.send(Cmd::Pause { during });
+    }
+
+    /// While a song is opening, the state shows a pause or a play at once, before the audio thread
+    /// takes the command, so that a second Play/Pause right after reads it. Returns the song
+    /// opening, if any: the song takes the choice from the state when it is installed, so its
+    /// command has nothing left to do once it is.
+    fn mark_opening(&self, paused: bool) -> Option<u64> {
+        let mut s = lock(&self.state);
+        (s.status == Status::Loading).then(|| {
+            s.opens_paused = paused;
+            s.current
+        })
     }
 
     pub fn seek(&self, to: Duration) {
@@ -279,6 +313,8 @@ struct Thread {
     output: Option<String>,
     /// The open device is the default one, standing in for the output chosen.
     standing_in: bool,
+    /// The song that, when it was installed, took the choice pressed while it was opening.
+    took_choice: Option<u64>,
 }
 
 impl Thread {
@@ -299,6 +335,7 @@ impl Thread {
             cancel: stream::Cancel::default(),
             output: None,
             standing_in: false,
+            took_choice: None,
         }
     }
 
@@ -390,7 +427,10 @@ impl Thread {
                     Err(e) => self.fail(number, e),
                 }
             }
-            Cmd::Play => {
+            // A press made while this song was opening was taken when it was installed; a later
+            // press may have come since, so the older command must not undo it.
+            Cmd::Play { during } | Cmd::Pause { during } if self.taken(during) => {}
+            Cmd::Play { .. } => {
                 if let Some(p) = &self.player {
                     p.play();
                     self.set_status(Status::Playing);
@@ -398,7 +438,7 @@ impl Thread {
                     self.open_paused(false);
                 }
             }
-            Cmd::Pause => {
+            Cmd::Pause { .. } => {
                 if let Some(p) = &self.player {
                     p.pause();
                     self.set_status(Status::Paused);
@@ -438,15 +478,21 @@ impl Thread {
         }
     }
 
+    /// Whether a press made while song `during` was opening was already taken by that song, now
+    /// installed. When the song was installed without reading the choice (a stop came between),
+    /// the command still counts.
+    fn taken(&self, during: Option<u64>) -> bool {
+        during.is_some_and(|n| self.player.is_some() && self.current == n && self.took_choice == Some(n))
+    }
+
     /// While a song is being opened: whether it waits, paused, once it is open. A pause or a play
-    /// asked for meanwhile is kept for it instead of being lost.
+    /// asked for meanwhile is kept for it instead of being lost. `Player::pause` and `Player::play`
+    /// write the newest choice into the state before their command is queued, so the state wins
+    /// over a command that is older than it.
     fn open_paused(&mut self, paused: bool) {
         if let Some(o) = self.opening.as_mut().filter(|o| !o.next) {
-            o.paused = paused;
-            let mut s = lock(&self.state);
-            if s.current == o.number && s.status == Status::Loading {
-                s.opens_paused = paused;
-            }
+            let s = lock(&self.state);
+            o.paused = if s.current == o.number && s.status == Status::Loading { s.opens_paused } else { paused };
         }
     }
 
@@ -487,15 +533,23 @@ impl Thread {
             // A stream that cannot seek starts from its beginning.
             player.try_seek(start).ok();
         }
-        if paused {
-            player.pause();
-        } else {
-            player.play();
+        {
+            // The newest choice made while it was opening, read and published under one lock so
+            // that a press meanwhile is not lost.
+            let mut s = lock(&self.state);
+            let took = s.current == o.number && s.status == Status::Loading;
+            self.took_choice = took.then_some(o.number);
+            let paused = if took { s.opens_paused } else { paused };
+            if paused {
+                player.pause();
+            } else {
+                player.play();
+            }
+            s.status = if paused { Status::Paused } else { Status::Playing };
         }
         self.title = opened.title;
         self.cancel = cancel;
         self.player = Some(player);
-        self.set_status(if paused { Status::Paused } else { Status::Playing });
         Ok(())
     }
 
@@ -661,16 +715,28 @@ mod tests {
         let mut t = Thread::new(state.clone(), tx, Arc::new(AtomicBool::new(false)));
         let opening =
             |next| Opening { number: 1, cancel: stream::Cancel::default(), start: Duration::ZERO, paused: false, next };
+        // What `Player::pause` and `Player::play` write before they queue their command.
+        let press = |paused: bool| state.lock().unwrap().opens_paused = paused;
         t.opening = Some(opening(false));
-        t.handle(Cmd::Pause);
+        press(true);
+        t.handle(Cmd::Pause { during: Some(1) });
         assert!(t.opening.as_ref().is_some_and(|o| o.paused));
-        assert!(state.lock().unwrap().opens_paused);
-        t.handle(Cmd::Play);
+        press(false);
+        t.handle(Cmd::Play { during: Some(1) });
         assert!(t.opening.as_ref().is_some_and(|o| !o.paused));
-        assert!(!state.lock().unwrap().opens_paused);
+        // Three quick presses (pause, play, pause) handled after all three: the last one counts,
+        // whatever order the older commands come in.
+        press(true);
+        press(false);
+        press(true);
+        for cmd in [Cmd::Pause { during: Some(1) }, Cmd::Play { during: Some(1) }, Cmd::Pause { during: Some(1) }] {
+            t.handle(cmd);
+            assert!(t.opening.as_ref().is_some_and(|o| o.paused));
+        }
+        assert!(state.lock().unwrap().opens_paused);
         // A song prepared to follow is not the one the pause is for.
         t.opening = Some(opening(true));
-        t.handle(Cmd::Pause);
+        t.handle(Cmd::Pause { during: Some(1) });
         assert!(t.opening.as_ref().is_some_and(|o| !o.paused));
     }
 
