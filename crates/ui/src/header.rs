@@ -494,16 +494,26 @@ impl App {
         let fresh = self.lyrics.as_ref().is_some_and(|(i, r, _)| *i == id && *r == revision);
         if !fresh {
             let read = match self.engine.library() {
-                Some(lib) => lib.lyrics(&id).map_err(|e| e.to_string()),
+                Some(lib) => {
+                    let timed = lib.timed_lyrics(&id).unwrap_or_default();
+                    match lib.lyrics(&id) {
+                        Ok(plain) => Ok(crate::app::Lyrics { plain, timed }),
+                        // Timed lyrics beside a file show even when its tags cannot be read.
+                        Err(_) if !timed.is_empty() => Ok(crate::app::Lyrics { plain: String::new(), timed }),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
                 None => Err(String::new()),
             };
             self.lyrics = Some((id.clone(), revision, read));
+            self.lyrics_line = None;
         }
         ui.label(egui::RichText::new(format!("{} — {}", now.meta.title, now.meta.artist)).strong());
         ui.add_space(6.0);
-        let read = self.lyrics.as_ref().map(|(_, _, r)| r.clone()).unwrap_or_else(|| Ok(String::new()));
+        let read = self.lyrics.as_ref().map(|(_, _, r)| r.clone()).unwrap_or_else(|| Ok(Default::default()));
         match read {
-            Ok(words) if !words.is_empty() => {
+            Ok(words) if !words.timed.is_empty() => self.timed_lyrics(ui, &words.timed, now.position_ms),
+            Ok(crate::app::Lyrics { plain: words, .. }) if !words.is_empty() => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.add(egui::Label::new(words).wrap());
                 });
@@ -519,6 +529,39 @@ impl App {
             Err(e) => {
                 ui.label(egui::RichText::new(self.lang.f("The lyrics could not be read: {}", e)).color(t.weak));
             }
+        }
+    }
+
+    /// Timed lyrics: the line being sung stands out and stays in view, and a click on a line
+    /// goes to that point of the song.
+    fn timed_lyrics(&mut self, ui: &mut Ui, lines: &[musiccraft_library::lrc::Line], position: u64) {
+        let t = tokens(ui);
+        let current = musiccraft_library::lrc::current(lines, position);
+        let moved = current != self.lyrics_line;
+        self.lyrics_line = current;
+        let mut seek = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (i, line) in lines.iter().enumerate() {
+                let now = Some(i) == current;
+                // An empty line is a pause: it keeps its place, so the timing stays readable.
+                let words = if line.text.is_empty() { "♪" } else { line.text.as_str() };
+                let text = if now {
+                    egui::RichText::new(words).strong().color(t.text)
+                } else {
+                    egui::RichText::new(words).color(t.weak)
+                };
+                let r = ui.add(egui::Button::selectable(now, text).frame_when_inactive(false));
+                let r = r.on_hover_text(self.lang.t("Play from this line"));
+                if now && moved {
+                    r.scroll_to_me(Some(Align::Center));
+                }
+                if r.clicked() {
+                    seek = Some(line.ms);
+                }
+            }
+        });
+        if let Some(ms) = seek {
+            self.cmd(Command::Seek { ms });
         }
     }
 

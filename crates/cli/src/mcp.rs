@@ -195,7 +195,10 @@ impl Tools for LibraryTools {
             tool(
                 "lyrics",
                 "Read lyrics",
-                &format!("The lyrics inside a song's file; empty when it has none. {data}"),
+                &format!(
+                    "The lyrics inside a song's file, empty when it has none, and `timed`: the lines with the \
+                     millisecond each starts at, from an .lrc file beside the song or its tags. {data}"
+                ),
                 object(json!({"id": string("Id of the song")}), &["id"]),
                 read,
             ),

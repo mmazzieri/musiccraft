@@ -25,6 +25,7 @@
 pub mod cloud;
 pub mod gallery;
 pub mod import;
+pub mod lrc;
 pub mod m3u;
 pub mod model;
 pub mod names;

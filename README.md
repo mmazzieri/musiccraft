@@ -27,7 +27,9 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
   from the files when another player wrote them there, until you rate the song yourself), play counts, tag
   editing written into the files.
 - **Lyrics**: the lyrics inside a song's file, shown for the song that is playing (*View › Lyrics*) and
-  edited in *Song Information*, written into the file. Nothing is looked up on the internet.
+  edited in *Song Information*, written into the file. Timed lyrics, from an `.lrc` file beside the song
+  or from its tags, follow the song line by line, and a click on a line goes there. Nothing is looked
+  up on the internet.
 - **A stable library**: it also holds songs you have no file of. Those play from the *service in use*, and
   change nothing but their source when you choose another. A song keeps its love, stars, play count and
   playlists through that, and takes its file when one arrives.
@@ -84,8 +86,8 @@ like a computer does. There are no packages yet: build them as [docs/mobile.md](
   never the service in use unless you choose it. MusicCraft does not decode, record or download Spotify's audio. Spotify lists only the
   contents of playlists you own or work on.
 - No Opus, WMA, APE or DSD, no HE-AAC at its full bandwidth, no equalizer, no CD ripping or burning, no copying
-  to music players (the phone apps share the folder instead), no podcasts, no timed lyrics and no
-  lyrics from the internet.
+  to music players (the phone apps share the folder instead), no podcasts and no lyrics from the
+  internet.
 - It does not read other programs' databases, only the library they export. Films, podcasts, audiobooks and
   protected files are left out or added without the file; smart playlists become ordinary ones.
 - No web build. The MCP server covers the library and its playlists: no playing, no services, no radio. The command

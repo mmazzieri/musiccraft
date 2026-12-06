@@ -107,15 +107,17 @@ const ALBUMS: &[DemoAlbum] = &[
 
 /// Writes the demonstration library's music below `root`, unless it is already there.
 pub fn write_library(root: &Path) -> Result<(), String> {
+    // Raised when the music written changes, so that an older demonstration gets it too.
+    const VERSION: &[u8] = b"2";
     let done = root.join("demo-complete");
-    if done.exists() {
+    if std::fs::read(&done).is_ok_and(|v| v == VERSION) {
         return Ok(());
     }
     for (i, a) in ALBUMS.iter().enumerate() {
         let dir = root.join("Music").join(safe(a.artist)).join(safe(a.title));
         write_album(&dir, i, a.songs.len(), 20)?;
     }
-    std::fs::write(done, b"").map_err(|e| e.to_string())
+    std::fs::write(done, VERSION).map_err(|e| e.to_string())
 }
 
 fn safe(name: &str) -> String {
@@ -134,9 +136,35 @@ pub fn write_album(dir: &Path, album: usize, count: usize, seconds: u32) -> Resu
         let length = seconds + seed * 7 % (seconds + 1);
         std::fs::write(&path, wav(seed, length)).map_err(|e| e.to_string())?;
         tag(&path, a, title, n, &cover)?;
+        if let Some((_, lines)) = TIMED.iter().find(|(t, _)| *t == *title) {
+            // Spread over the song, so that each line has its turn however short it is.
+            let step = u64::from(length.max(1)) * 1000 / (lines.len() as u64 + 1);
+            let lrc: String = lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let ms = step * (i as u64 + 1);
+                    format!("[{:02}:{:02}.{:02}]{l}\n", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10)
+                })
+                .collect();
+            std::fs::write(path.with_extension("lrc"), lrc).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
+
+/// Timed lyrics of a demonstration song, kept beside it in an `.lrc` file; our own words.
+const TIMED: &[(&str, &[&str])] = &[(
+    "Fold Lines",
+    &[
+        "Every map remembers where it was folded,",
+        "the roads worn thin along the creases.",
+        "We walked the paper soft,",
+        "found towns that were only ink,",
+        "and drew our own way home",
+        "in pencil, lightly.",
+    ],
+)];
 
 /// Lyrics of a few demonstration songs, our own words.
 const LYRICS: &[(&str, &str)] = &[

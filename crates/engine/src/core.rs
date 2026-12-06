@@ -2100,8 +2100,15 @@ impl Engine {
                 return Ok(Value::Array(rows));
             }
             Command::Lyrics { id } => {
-                let lyrics = self.lib_mut()?.lyrics(&id).map_err(text)?;
-                return Ok(json!({ "lyrics": lyrics }));
+                let lib = self.lib_mut()?;
+                let timed = lib.timed_lyrics(&id).map_err(text)?;
+                // Timed lyrics beside a file come even when its tags cannot be read.
+                let lyrics = match lib.lyrics(&id) {
+                    Ok(lyrics) => lyrics,
+                    Err(_) if !timed.is_empty() => String::new(),
+                    Err(e) => return Err(text(e)),
+                };
+                return Ok(json!({ "lyrics": lyrics, "timed": timed }));
             }
             Command::AlbumPictures { id } => {
                 if self.lib_mut()?.track(&id).is_none() {
@@ -2717,7 +2724,11 @@ mod tests {
         let song = library.tracks().next().unwrap().id.clone();
         let in_library = library.file(&song).unwrap();
         let before = library.tracks().count();
-        let mut wavs: Vec<PathBuf> = std::fs::read_dir(&loose).unwrap().map(|f| f.unwrap().path()).collect();
+        let mut wavs: Vec<PathBuf> = std::fs::read_dir(&loose)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+            .collect();
         wavs.sort();
         let fake = outside.path().join("fake.mp3");
         std::fs::write(&fake, b"<html>not music</html>").unwrap();
@@ -2858,8 +2869,13 @@ mod tests {
         b.settle(Duration::from_secs(30));
         assert_eq!(lyrics(&mut b, &id).unwrap()["lyrics"], "Prima riga\nseconda riga, è così");
         assert!(e.run(Command::LyricsSet { id: id.clone(), text: "x".repeat(100_000) }).is_err());
+        // Lyrics with times in them are timed lyrics too.
+        e.run(Command::LyricsSet { id: id.clone(), text: "[00:03.00]Due\n[00:01.00]Uno".into() }).unwrap();
+        let timed = &lyrics(&mut e, &id).unwrap()["timed"];
+        assert_eq!((timed[0]["ms"].as_u64(), timed[0]["text"].as_str()), (Some(1000), Some("Uno")));
         e.run(Command::LyricsSet { id: id.clone(), text: String::new() }).unwrap();
         assert_eq!(lyrics(&mut e, &id).unwrap()["lyrics"], "");
+        assert_eq!(lyrics(&mut e, &id).unwrap()["timed"].as_array().map(Vec::len), Some(0));
         e.run(Command::SongAdd { title: "Senza file".into(), artist: "Nessuno".into(), album: String::new() }).unwrap();
         let without = songs(&mut e, "senza file")[0]["id"].as_str().unwrap().to_owned();
         assert!(lyrics(&mut e, &without).is_err());
@@ -3085,6 +3101,22 @@ mod tests {
             assert_eq!(e.queue.current().map(|i| i.id.as_str()), Some(song.as_str()));
         }
         assert!(e.mix().is_some());
+    }
+
+    /// Timed lyrics kept beside a song come into the library with it.
+    #[test]
+    fn timed_lyrics_beside_a_song_come_with_it() {
+        let (outside, root, dir) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        crate::demo::write_album(outside.path(), 1, 1, 30).unwrap();
+        let mut e = Engine::isolated(dir.path(), Some(root.path().to_owned()));
+        e.run(Command::Import { paths: vec![outside.path().to_owned()] }).unwrap();
+        e.settle(Duration::from_secs(30));
+        let id = e.library().unwrap().tracks().next().unwrap().id.clone();
+        let file = e.library().unwrap().file(&id).unwrap();
+        assert!(!file.starts_with(outside.path()), "copied into the library");
+        let timed = e.run(Command::Lyrics { id }).unwrap()["timed"].as_array().unwrap().len();
+        assert!(timed > 3, "the .lrc file came along");
     }
 
     /// Files below a folder.
