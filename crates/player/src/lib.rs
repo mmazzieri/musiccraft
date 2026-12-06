@@ -392,14 +392,6 @@ impl Thread {
                         }
                     }
                     Ok(opened) => {
-                        let mut o = o;
-                        {
-                            // The newest choice made while it was opening.
-                            let s = lock(&self.state);
-                            if s.current == o.number && s.status == Status::Loading {
-                                o.paused = s.opens_paused;
-                            }
-                        }
                         if let Err(e) = self.play(opened, cancel, &o) {
                             self.fail(number, e);
                         }
@@ -505,15 +497,21 @@ impl Thread {
             // A stream that cannot seek starts from its beginning.
             player.try_seek(start).ok();
         }
-        if paused {
-            player.pause();
-        } else {
-            player.play();
+        {
+            // The newest choice made while it was opening, read and published under one lock so
+            // that a press meanwhile is not lost.
+            let mut s = lock(&self.state);
+            let paused = if s.current == o.number && s.status == Status::Loading { s.opens_paused } else { paused };
+            if paused {
+                player.pause();
+            } else {
+                player.play();
+            }
+            s.status = if paused { Status::Paused } else { Status::Playing };
         }
         self.title = opened.title;
         self.cancel = cancel;
         self.player = Some(player);
-        self.set_status(if paused { Status::Paused } else { Status::Playing });
         Ok(())
     }
 
