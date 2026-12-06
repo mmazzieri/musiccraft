@@ -12,6 +12,9 @@ pub const MAX_TEXT: usize = 256 * 1024;
 pub const MAX_LINES: usize = 5000;
 /// At most this many characters of one line are kept.
 const MAX_LINE_CHARS: usize = 500;
+/// At most this many bytes of one line are read before word times are taken out of it: enough
+/// for a full line with a time before every character.
+const MAX_RAW_LINE: usize = 16 * 1024;
 /// Times past this are not believed: no song lasts ten hours.
 const MAX_MS: u64 = 10 * 60 * 60 * 1000;
 
@@ -76,12 +79,13 @@ pub fn from_pieces(pieces: &[(u32, String)]) -> Vec<Line> {
             if lines.len() >= MAX_LINES {
                 break;
             }
-            lines.push(Line { ms: u64::from(*ms).min(MAX_MS), text: cut(words, MAX_LINE_CHARS * 4).to_owned() });
+            lines.push(Line { ms: u64::from(*ms).min(MAX_MS), text: cut(words, MAX_RAW_LINE).to_owned() });
         } else if let Some(last) = lines.last_mut()
-            && last.text.len() < MAX_LINE_CHARS * 4
+            && last.text.len() < MAX_RAW_LINE
         {
             // Joined as they are, spaces included: the line is cleaned once it is whole.
-            last.text.push_str(cut(piece.trim_matches(['\n', '\r', '\0']), MAX_LINE_CHARS * 4));
+            let room = MAX_RAW_LINE.saturating_sub(last.text.len());
+            last.text.push_str(cut(piece.trim_matches(['\n', '\r', '\0']), room));
         }
     }
     for line in &mut lines {
@@ -126,11 +130,14 @@ fn timestamp(tag: &str) -> Option<u64> {
 /// A line's words without the times of single words (`<mm:ss.xx>`, enhanced LRC), trimmed and
 /// cut to a reasonable length.
 fn clean(words: &str) -> String {
-    // A line longer than this is cut anyway, and every search below looks only a few bytes ahead,
-    // so the work stays in proportion to the line.
+    // Each byte is looked at a bounded number of times (the search for `>` looks only a few bytes
+    // ahead), and the reading stops once there is more text than a line keeps.
     let mut out = String::new();
-    let mut rest = cut(words, MAX_LINE_CHARS * 4);
+    let mut rest = cut(words, MAX_RAW_LINE);
     while let Some(start) = rest.find('<') {
+        if out.len() > MAX_LINE_CHARS * 4 {
+            break;
+        }
         out.push_str(rest.get(..start).unwrap_or(""));
         let after = rest.get(start + 1..).unwrap_or("");
         // A word's time is short: `mmmm:ss.xxx` at most.
@@ -200,6 +207,9 @@ mod tests {
         // A flood of `<` with no `>` is cut before it is searched.
         let opens = from_pieces(&[(0, "<".repeat(1 << 20))]);
         assert!(opens[0].text.chars().count() <= MAX_LINE_CHARS);
+        // The limit counts the words, not their times.
+        let timed = parse(&format!("[00:00]{}", "<00:01.00>a".repeat(300)));
+        assert_eq!(timed[0].text, "a".repeat(300));
     }
 
     /// A SYLT frame with whole lines, and one with syllables joined back into lines.

@@ -136,7 +136,9 @@ pub fn place(music: &Path, file: &Path) -> Result<(PathBuf, bool), String> {
 /// over lyrics that are there already. Without them the song still plays, so a failure is let go.
 fn copy_lyrics(file: &Path, target: &Path) {
     let to = target.with_extension("lrc");
+    // Only as much as is ever read of it: a bigger file is not lyrics.
     if let Some(lrc) = crate::tags::lrc_sidecar(file)
+        && std::fs::metadata(&lrc).is_ok_and(|m| m.len() <= crate::lrc::MAX_TEXT as u64)
         && std::fs::symlink_metadata(&to).is_err()
     {
         std::fs::copy(&lrc, &to).ok();
