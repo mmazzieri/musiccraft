@@ -394,12 +394,16 @@ impl Thread {
                 if let Some(p) = &self.player {
                     p.play();
                     self.set_status(Status::Playing);
+                } else {
+                    self.open_paused(false);
                 }
             }
             Cmd::Pause => {
                 if let Some(p) = &self.player {
                     p.pause();
                     self.set_status(Status::Paused);
+                } else {
+                    self.open_paused(true);
                 }
             }
             Cmd::Seek(to) => {
@@ -430,6 +434,18 @@ impl Thread {
                 self.drop_player();
                 let mut s = lock(&self.state);
                 *s = State { current: s.current, ..State::default() };
+            }
+        }
+    }
+
+    /// While a song is being opened: whether it waits, paused, once it is open. A pause or a play
+    /// asked for meanwhile is kept for it instead of being lost.
+    fn open_paused(&mut self, paused: bool) {
+        if let Some(o) = self.opening.as_mut().filter(|o| !o.next) {
+            o.paused = paused;
+            let mut s = lock(&self.state);
+            if s.current == o.number && s.status == Status::Loading {
+                s.opens_paused = paused;
             }
         }
     }
@@ -632,7 +648,31 @@ fn open(input: &Input, cancel: &stream::Cancel) -> Result<Opened, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANNOT_DECODE, Input, choose, open_safely, stream};
+    use super::{CANNOT_DECODE, Cmd, Input, Opening, State, Status, Thread, choose, open_safely, stream};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    use std::time::Duration;
+
+    /// A pause asked for while a song is still opening is kept: the song waits, paused, once it is
+    /// open, and the state says so at once. A play asked for after it takes the pause back.
+    #[test]
+    fn a_pause_while_opening_is_kept_for_the_song() {
+        let state = Arc::new(Mutex::new(State { status: Status::Loading, current: 1, ..State::default() }));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut t = Thread::new(state.clone(), tx, Arc::new(AtomicBool::new(false)));
+        let opening =
+            |next| Opening { number: 1, cancel: stream::Cancel::default(), start: Duration::ZERO, paused: false, next };
+        t.opening = Some(opening(false));
+        t.handle(Cmd::Pause);
+        assert!(t.opening.as_ref().is_some_and(|o| o.paused));
+        assert!(state.lock().unwrap().opens_paused);
+        t.handle(Cmd::Play);
+        assert!(t.opening.as_ref().is_some_and(|o| !o.paused));
+        assert!(!state.lock().unwrap().opens_paused);
+        // A song prepared to follow is not the one the pause is for.
+        t.opening = Some(opening(true));
+        t.handle(Cmd::Pause);
+        assert!(t.opening.as_ref().is_some_and(|o| !o.paused));
+    }
 
     /// A file whose header says its sample rate is 0 makes the decoder panic; it is an error
     /// instead.

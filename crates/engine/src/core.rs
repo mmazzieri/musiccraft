@@ -90,6 +90,19 @@ pub struct Now {
     pub via: String,
     pub stream_title: String,
     pub error: String,
+    /// While loading: the song waits, paused, once it is open.
+    pub opens_paused: bool,
+}
+
+impl Now {
+    /// Playing, or about to: what Play/Pause would pause.
+    pub fn running(&self) -> bool {
+        match self.status {
+            NowStatus::Playing => true,
+            NowStatus::Loading => !self.opens_paused,
+            _ => false,
+        }
+    }
 }
 
 /// A message for the person. `error` ones stay until dismissed.
@@ -1679,6 +1692,7 @@ impl Engine {
             if s.current == p.number {
                 now.position_ms = millis(s.position);
                 now.stream_title = s.stream_title;
+                now.opens_paused = s.status == Status::Loading && s.opens_paused;
                 now.status = match s.status {
                     Status::Stopped | Status::Ended => NowStatus::Stopped,
                     Status::Loading => NowStatus::Loading,
@@ -1722,7 +1736,7 @@ impl Engine {
             self.stop();
             return;
         }
-        let pause = matches!(now.status, NowStatus::Playing | NowStatus::Loading);
+        let pause = now.running();
         match (&self.remote, p.remote) {
             (Some(r), true) if pause => r.pause(),
             (Some(r), true) => r.resume(),
