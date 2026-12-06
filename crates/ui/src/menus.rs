@@ -4,7 +4,7 @@ use crate::app::{Action, App, View};
 use crate::dialogs::Dialog;
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use musiccraft_engine::core::next_repeat;
-use musiccraft_engine::{Command, NowStatus, ShuffleMode};
+use musiccraft_engine::{Command, ShuffleMode};
 use musiccraft_library::{Item, Source};
 
 fn keys(ui: &Ui, m: Modifiers, k: Key) -> String {
@@ -98,7 +98,7 @@ impl App {
                 );
             });
             ui.menu_button(self.lang.t("Controls"), |ui| {
-                let running = matches!(self.engine.now().status, NowStatus::Playing | NowStatus::Loading);
+                let running = self.engine.now().running();
                 let play = if running { self.lang.t("Pause") } else { self.lang.t("Play") };
                 self.pick(ui, play, Some((Modifiers::NONE, Key::Space)), Action::Run(Command::PlayPause));
                 self.pick(ui, self.lang.t("Stop"), None, Action::Run(Command::Stop));

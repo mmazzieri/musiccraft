@@ -53,7 +53,7 @@ impl App {
         if icons::button(ui, Icon::Previous, 32.0, self.lang.t("Previous"), t.text).clicked() {
             self.cmd(Command::Previous);
         }
-        let running = matches!(now.status, NowStatus::Playing | NowStatus::Loading);
+        let running = now.running();
         let (icon, name) =
             if running { (Icon::Pause, self.lang.t("Pause")) } else { (Icon::Play, self.lang.t("Play")) };
         if icons::button(ui, icon, 42.0, name, t.text).clicked() {
