@@ -392,6 +392,14 @@ impl Thread {
                         }
                     }
                     Ok(opened) => {
+                        let mut o = o;
+                        {
+                            // The newest choice made while it was opening.
+                            let s = lock(&self.state);
+                            if s.current == o.number && s.status == Status::Loading {
+                                o.paused = s.opens_paused;
+                            }
+                        }
                         if let Err(e) = self.play(opened, cancel, &o) {
                             self.fail(number, e);
                         }
@@ -450,14 +458,13 @@ impl Thread {
     }
 
     /// While a song is being opened: whether it waits, paused, once it is open. A pause or a play
-    /// asked for meanwhile is kept for it instead of being lost.
+    /// asked for meanwhile is kept for it instead of being lost. `Player::pause` and `Player::play`
+    /// write the newest choice into the state before their command is queued, so the state wins
+    /// over a command that is older than it.
     fn open_paused(&mut self, paused: bool) {
         if let Some(o) = self.opening.as_mut().filter(|o| !o.next) {
-            o.paused = paused;
-            let mut s = lock(&self.state);
-            if s.current == o.number && s.status == Status::Loading {
-                s.opens_paused = paused;
-            }
+            let s = lock(&self.state);
+            o.paused = if s.current == o.number && s.status == Status::Loading { s.opens_paused } else { paused };
         }
     }
 
@@ -672,13 +679,25 @@ mod tests {
         let mut t = Thread::new(state.clone(), tx, Arc::new(AtomicBool::new(false)));
         let opening =
             |next| Opening { number: 1, cancel: stream::Cancel::default(), start: Duration::ZERO, paused: false, next };
+        // What `Player::pause` and `Player::play` write before they queue their command.
+        let press = |paused: bool| state.lock().unwrap().opens_paused = paused;
         t.opening = Some(opening(false));
+        press(true);
         t.handle(Cmd::Pause);
         assert!(t.opening.as_ref().is_some_and(|o| o.paused));
-        assert!(state.lock().unwrap().opens_paused);
+        press(false);
         t.handle(Cmd::Play);
         assert!(t.opening.as_ref().is_some_and(|o| !o.paused));
-        assert!(!state.lock().unwrap().opens_paused);
+        // Three quick presses (pause, play, pause) handled after all three: the last one counts,
+        // whatever order the older commands come in.
+        press(true);
+        press(false);
+        press(true);
+        for cmd in [Cmd::Pause, Cmd::Play, Cmd::Pause] {
+            t.handle(cmd);
+            assert!(t.opening.as_ref().is_some_and(|o| o.paused));
+        }
+        assert!(state.lock().unwrap().opens_paused);
         // A song prepared to follow is not the one the pause is for.
         t.opening = Some(opening(true));
         t.handle(Cmd::Pause);
