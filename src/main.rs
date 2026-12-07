@@ -49,12 +49,16 @@ fn from_drawing(file: &str) -> bool {
     file.split(['/', '\\']).any(|part| part.starts_with("egui-wgpu-") || part.starts_with("wgpu-"))
 }
 
-/// Draws with the processor when it is offered as an adapter, else with the first adapter.
+/// Draws with the processor when it is offered as an adapter that can show the window, else with
+/// the first adapter that can.
 fn processor_adapter(native: &mut eframe::NativeOptions) {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup {
-        setup.native_adapter_selector = Some(Arc::new(|adapters, _surface| {
-            let cpu = adapters.iter().find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu);
-            cpu.or(adapters.first()).cloned().ok_or_else(|| "no adapter to draw with".to_owned())
+        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+            // Only an adapter that can show the window.
+            let usable = |a: &&eframe::wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+            let cpu =
+                adapters.iter().filter(usable).find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu);
+            cpu.or_else(|| adapters.iter().find(usable)).cloned().ok_or_else(|| "no adapter to draw with".to_owned())
         }));
     }
 }
@@ -151,11 +155,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(result) => Ok(result?),
         Err(_) if DRAWING_FAILED.load(Ordering::Relaxed) && retry < MAX_RETRIES => {
             eprintln!("the window could not be drawn; MusicCraft starts again");
-            std::process::Command::new(std::env::current_exe()?)
-                .args(std::env::args_os().skip(1))
-                .env(DRAWING_RETRY, (retry + 1).to_string())
-                .spawn()?;
-            Ok(())
+            let mut again = std::process::Command::new(std::env::current_exe()?);
+            again.args(std::env::args_os().skip(1)).env(DRAWING_RETRY, (retry + 1).to_string());
+            if !shot {
+                again.spawn()?;
+                return Ok(());
+            }
+            // A picture is asked for by a caller that waits for it: this start ends with the one
+            // that takes it.
+            let status = again.status()?;
+            if status.success() { Ok(()) } else { Err(format!("the picture was not taken ({status})").into()) }
         }
         Err(_) if DRAWING_FAILED.load(Ordering::Relaxed) => {
             Err("the window could not be drawn, not even without the graphics card".into())
