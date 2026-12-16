@@ -20,6 +20,16 @@ Not yet: music servers, radio, Spotify, editing playlists, artwork.
   work. Reading and writing go through file coordination, and files are written atomically. Songs that
   iCloud has not downloaded are shown as not on the device.
 
+## In the car
+
+On Android the player is a media library service, so a car's screen (Android Auto) shows MusicCraft
+with four tabs: playlists, albums, artists and songs. Only the songs whose file is on the phone are
+listed, and lists without any are left out. Choosing a song plays its list from that song; a search,
+typed or spoken, plays the songs it found. The rows come from the library (`car_children`,
+`car_search`, `car_queue`; `crates/ffi/src/car.rs`), so the car sees what the phone's screens see.
+No artwork yet. An app installed outside the Play Store appears in the car only once Android Auto's
+developer settings allow unknown sources. CarPlay is not there yet.
+
 ## The bridge
 
 `crates/ffi` builds `libmusiccraft_ffi`: a shared library for Android (`Core.call` through JNI) and a
@@ -40,6 +50,9 @@ passes text in:
 | `unsaved` | | `{name, text}` to write in `Library/` and in the app's own copy |
 | `saved` | `names` | |
 | `state` | | `{dirty, revision, songs}` |
+| `car_children` | `parent`, `page`, `page_size` | `{nodes, total}`: a page of a car's list |
+| `car_search` | `text` | rows of the songs found |
+| `car_queue` | `id` | `{songs, start}`: what choosing a row plays |
 
 Only `crates/ffi/src/android.rs` and `crates/ffi/src/c.rs` use `unsafe`: naming the functions for C and Java,
 and taking and giving back C strings.

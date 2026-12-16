@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import java.io.File
 import java.text.Normalizer
 import java.util.UUID
@@ -13,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -109,6 +112,37 @@ object MusicLibrary {
     fun uriOf(song: Song): Uri? {
         val f = folder ?: return null
         return files[song.path]?.let { f.uri(it.id) }
+    }
+
+    /** The songs of `ids` whose file is on this phone, ready for the player, and where `start` is among them. */
+    fun mediaItems(ids: List<String>, start: Int): Pair<List<MediaItem>, Int> {
+        val songs = state.value.songs
+        val items = ArrayList<MediaItem>()
+        var first = 0
+        ids.forEachIndexed { i, id ->
+            val song = songs[id] ?: return@forEachIndexed
+            val uri = uriOf(song) ?: return@forEachIndexed
+            if (i == start) first = items.size
+            val meta = MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist)
+                .setAlbumTitle(song.album)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .build()
+            items.add(MediaItem.Builder().setMediaId(song.id).setUri(uri).setMediaMetadata(meta).build())
+        }
+        return items to first
+    }
+
+    /**
+     * Runs a request of the library once the folder has been read, one at a time with the other
+     * file work. Gives back `null` when no folder has been chosen on the phone yet.
+     */
+    suspend fun <T> whenRead(block: () -> T): T? = withContext(Dispatchers.IO) {
+        state.first { it.ready && !it.busy }
+        lock.withLock { if (folder == null) null else block() }
     }
 
     fun setLoved(id: String, loved: Boolean) = change("set_loved") { put("id", id); put("loved", loved) }
