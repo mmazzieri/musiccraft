@@ -114,7 +114,7 @@ fn junk_never_panics() {
 }
 
 /// A phone whose library has an album with two songs on the phone and one not, an album with no
-/// song on the phone, and a playlist of the missing song alone.
+/// song on the phone, a playlist of the missing song alone, and one that holds a song twice.
 fn car_phone() -> (Option<Session>, tempfile::TempDir) {
     let (shared, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut pc = Library::open(shared.path(), local.path(), "pc", "PC").unwrap();
@@ -139,6 +139,9 @@ fn car_phone() -> (Option<Session>, tempfile::TempDir) {
     pc.apply_scan(scan);
     let third = pc.tracks().find(|t| t.info.title == "Third Mile").unwrap().id.clone();
     pc.create_playlist("Away", vec![musiccraft_library::Item::local(&third)], None);
+    let id = |title: &str| pc.tracks().find(|t| t.info.title == title).unwrap().id.clone();
+    let twice = ["First Mile", "Second Mile", "First Mile"].map(|t| musiccraft_library::Item::local(&id(t)));
+    pc.create_playlist("Twice", twice.to_vec(), None);
     pc.save().unwrap();
     let mut phone = None;
     ask(&mut phone, json!({ "op": "open", "device": "phone", "device_name": "Phone" }));
@@ -161,7 +164,7 @@ fn a_car_sees_only_songs_on_the_phone() {
     let songs = ask(&mut phone, json!({ "op": "car_children", "parent": road }));
     assert_eq!(titles(&songs), ["First Mile", "Second Mile"]);
     let lists = ask(&mut phone, json!({ "op": "car_children", "parent": "playlists" }));
-    assert!(titles(&lists).is_empty(), "a playlist with nothing here is left out");
+    assert!(!titles(&lists).contains(&"Away".to_owned()), "a playlist with nothing here is left out");
     let artists = ask(&mut phone, json!({ "op": "car_children", "parent": "artists" }));
     assert_eq!(titles(&artists), ["Ann"]);
 }
@@ -205,4 +208,19 @@ fn a_car_pages_a_list_and_refuses_junk() {
             serde_json::from_value(json!({ "op": "car_children", "parent": parent, "page": usize::MAX })).unwrap(),
         );
     }
+}
+
+/// A song a playlist holds twice plays from the place it was chosen; a whole list plays from its start.
+#[test]
+fn a_car_plays_from_the_chosen_place() {
+    let (mut phone, _shared) = car_phone();
+    let lists = ask(&mut phone, json!({ "op": "car_children", "parent": "playlists" }));
+    let twice = lists["nodes"].as_array().unwrap().iter().find(|n| n["title"] == "Twice").unwrap()["id"].clone();
+    let rows = ask(&mut phone, json!({ "op": "car_children", "parent": twice }));
+    let rows = rows["nodes"].as_array().unwrap();
+    assert_ne!(rows[0]["id"], rows[2]["id"], "the same song twice has two rows");
+    let queue = ask(&mut phone, json!({ "op": "car_queue", "id": rows[2]["id"] }));
+    assert_eq!(queue["start"], json!(2), "it starts from the second time, not the first");
+    let found = ask(&mut phone, json!({ "op": "car_queue", "list": "search/Mile" }));
+    assert_eq!(found["songs"].as_array().unwrap().len(), 2);
 }

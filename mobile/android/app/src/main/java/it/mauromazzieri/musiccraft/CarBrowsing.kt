@@ -54,7 +54,7 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = later {
         if (parentId == ROOT) {
             val items = tabs.take(tabLimit.coerceAtLeast(1)).map { (id, name) -> list(id, context.getString(name)) }
-            return@later LibraryResult.ofItemList(items, params)
+            return@later LibraryResult.ofItemList(pageOf(items, page, pageSize), params)
         }
         val answer = MusicLibrary.whenRead {
             runCatching {
@@ -78,8 +78,7 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
         browser: MediaSession.ControllerInfo,
         mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> = later {
-        val songId = mediaId.substringAfterLast('|', "")
-        val song = MusicLibrary.state.value.songs[songId]
+        val song = MusicLibrary.state.value.songs[songIdOf(mediaId)]
         when {
             song != null -> LibraryResult.ofItem(row(mediaId, song.title, song.artist, true), null)
             '|' !in mediaId -> LibraryResult.ofItem(list(mediaId, ""), null)
@@ -106,9 +105,7 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
         pageSize: Int,
         params: LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = later {
-        val size = pageSize.coerceAtLeast(1)
-        val items = search(query).drop(page.coerceAtLeast(0) * size).take(size)
-        LibraryResult.ofItemList(items, params)
+        LibraryResult.ofItemList(pageOf(search(query), page, pageSize), params)
     }
 
     /**
@@ -122,21 +119,35 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-        val chosen = mediaItems.singleOrNull()
-        if (chosen == null || chosen.localConfiguration != null) {
+        if (mediaItems.all { it.localConfiguration != null }) {
             return SettableFuture.create<MediaSession.MediaItemsWithStartPosition>().apply {
                 set(MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs))
             }
         }
+        val chosen = mediaItems.singleOrNull()
+        if (chosen == null) {
+            return later {
+                MediaSession.MediaItemsWithStartPosition(resolve(mediaItems), startIndex, startPositionMs)
+            }
+        }
         return later {
             val spoken = chosen.requestMetadata.searchQuery
-            val id = if (chosen.mediaId.isEmpty() && spoken != null) "search/${spoken.trim()}" else chosen.mediaId
-            val queue = MusicLibrary.whenRead { runCatching { Core.ask("car_queue") { put("id", id) } as JSONObject }.getOrNull() }
-            val ids = queue?.optJSONArray("songs")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
-            val (items, first) = MusicLibrary.mediaItems(ids, queue?.optInt("start") ?: 0)
+            val played = MusicLibrary.whenRead {
+                val queue = runCatching {
+                    Core.ask("car_queue") {
+                        if (chosen.mediaId.isEmpty() && spoken != null) put("list", "search/${spoken.trim()}")
+                        else put("id", chosen.mediaId)
+                    } as JSONObject
+                }.getOrNull() ?: return@whenRead null
+                val ids = queue.optJSONArray("songs")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+                val start = queue.optInt("start")
+                val (items, first) = MusicLibrary.mediaItems(ids, start)
+                // The chosen song must be the one that starts, or nothing changes.
+                if (items.getOrNull(first)?.mediaId != ids.getOrNull(start)) null else items to first
+            }
             // Nothing that plays: the car is told it failed, and the player stays as it was.
-            check(items.isNotEmpty()) { "nothing to play" }
-            MediaSession.MediaItemsWithStartPosition(items, first, 0)
+            checkNotNull(played) { "nothing to play" }
+            MediaSession.MediaItemsWithStartPosition(played.first, played.second, 0)
         }
     }
 
@@ -144,12 +155,18 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
         mediaItems: MutableList<MediaItem>,
-    ): ListenableFuture<MutableList<MediaItem>> {
-        val out = mediaItems.flatMap { item ->
-            if (item.localConfiguration != null) listOf(item)
-            else MusicLibrary.mediaItems(listOf(item.mediaId.substringAfterLast('|')), 0).first
+    ): ListenableFuture<MutableList<MediaItem>> = later { resolve(mediaItems).toMutableList() }
+
+    /** Each item as the player needs it, with its file; fails if one of them is not on the phone. */
+    private suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
+        val out = MusicLibrary.whenRead {
+            items.map { item ->
+                if (item.localConfiguration != null) item
+                else MusicLibrary.mediaItems(listOf(songIdOf(item.mediaId)), 0).first.singleOrNull()
+                    ?: return@whenRead null
+            }
         }
-        return SettableFuture.create<MutableList<MediaItem>>().apply { set(out.toMutableList()) }
+        return checkNotNull(out) { "a song is not on this phone" }
     }
 
     private suspend fun search(query: String): List<MediaItem> {
@@ -165,6 +182,17 @@ class CarBrowsing(private val context: Context) : MediaLibrarySession.Callback {
             context.getString(if (id.startsWith("artist/")) R.string.unknown_artist else R.string.unknown_album)
         }
         if (playable) row(id, title, n.optString("subtitle"), true) else list(id, title, n.optString("subtitle"))
+    }
+
+    /** The song of a row id (`<list>|<place>:<song>`), or the id itself for a bare song id. */
+    private fun songIdOf(id: String): String = id.substringAfterLast('|').substringAfter(':')
+
+    /** One page of `items`, computed without overflow for any page and size a car may ask. */
+    private fun <T> pageOf(items: List<T>, page: Int, pageSize: Int): List<T> {
+        val size = pageSize.coerceAtLeast(1).toLong()
+        val from = page.coerceAtLeast(0).toLong() * size
+        if (from >= items.size) return emptyList()
+        return items.drop(from.toInt()).take(size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     }
 
     private fun list(id: String, title: String, subtitle: String = ""): MediaItem = row(id, title, subtitle, false)

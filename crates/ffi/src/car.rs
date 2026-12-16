@@ -4,15 +4,16 @@
 //! Ids name where an item was found, so that choosing a song plays the list around it:
 //! - lists: `playlists`, `albums`, `artists`, `songs` (the tabs), `playlist/<id>`, `album/<key>`,
 //!   `artist/<name>`, `search/<text>`;
-//! - songs: `<list>|<song id>`.
+//! - songs: `<list>|<place>:<song id>`, where `<place>` is the song's place in its list, so that a
+//!   song a playlist holds twice plays from the place it was chosen.
 
 use musiccraft_library::model::{Presence, Track};
 use musiccraft_library::query::{self, Search, Sort};
 use musiccraft_library::{Library, Playlist};
 use serde::Serialize;
 
-/// At most this many items in one page.
-pub(crate) const MAX_PAGE: usize = 500;
+/// How many rows a page has when the request does not say.
+pub(crate) const PAGE: usize = 500;
 /// At most this many songs found by a search, or put in the queue.
 const MAX_SONGS: usize = 2_000;
 
@@ -45,13 +46,17 @@ fn here(t: &&Track) -> bool {
     t.presence == Presence::Here
 }
 
-fn song_node(list: &str, t: &Track) -> Node {
-    Node {
-        id: format!("{list}|{}", t.id),
-        title: t.info.title.clone(),
-        subtitle: t.info.artist.clone(),
-        playable: true,
-    }
+fn song_nodes(list: &str, songs: Vec<&Track>) -> Vec<Node> {
+    songs
+        .into_iter()
+        .enumerate()
+        .map(|(place, t)| Node {
+            id: format!("{list}|{place}:{}", t.id),
+            title: t.info.title.clone(),
+            subtitle: t.info.artist.clone(),
+            playable: true,
+        })
+        .collect()
 }
 
 /// The songs of a list, in the order it plays them; `None` when there is no such list.
@@ -104,7 +109,7 @@ pub fn children(lib: &Library, parent: &str, page: usize, page_size: usize) -> O
         "artists" => {
             let mut names: Vec<String> =
                 query::albums(lib.tracks().filter(here)).into_iter().map(|a| a.artist).collect();
-            names.sort_by_key(|n| n.to_lowercase());
+            names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
             names.dedup();
             names
                 .into_iter()
@@ -113,10 +118,10 @@ pub fn children(lib: &Library, parent: &str, page: usize, page_size: usize) -> O
         }
         _ => match parent.split_once('/') {
             Some(("artist", name)) => albums(lib, Some(name)),
-            _ => songs_of(lib, parent)?.into_iter().map(|t| song_node(parent, t)).collect(),
+            _ => song_nodes(parent, songs_of(lib, parent)?),
         },
     };
-    let size = page_size.clamp(1, MAX_PAGE);
+    let size = page_size.max(1);
     let total = all.len();
     let nodes = all.into_iter().skip(page.saturating_mul(size)).take(size).collect();
     Some(Page { nodes, total })
@@ -136,25 +141,33 @@ fn albums(lib: &Library, artist: Option<&str>) -> Vec<Node> {
 /// The songs a search finds, as rows that play the search's songs.
 pub fn search(lib: &Library, text: &str) -> Vec<Node> {
     let list = format!("search/{}", text.trim());
-    songs_of(lib, &list).unwrap_or_default().into_iter().map(|t| song_node(&list, t)).collect()
+    song_nodes(&list, songs_of(lib, &list).unwrap_or_default())
 }
 
-/// What choosing `id` plays: a song with the songs of its list, or a whole list from its start.
+/// What choosing the song row `id` plays: the songs of its list, from that song.
 pub fn queue(lib: &Library, id: &str) -> Option<Queue> {
-    let (list, song) = match id.rsplit_once('|') {
-        Some((list, song)) => (list, Some(song)),
-        None => (id, None),
-    };
+    let (list, song) = id.rsplit_once('|')?;
+    let (place, song) = song.split_once(':')?;
     let songs = songs_of(lib, list)?;
-    let start = match song {
-        Some(s) => songs.iter().position(|t| t.id == s)?,
-        None => 0,
+    // The place first; if the list changed since the row was shown, the song wherever it is now.
+    let start = match place.parse::<usize>().ok().filter(|&i| songs.get(i).is_some_and(|t| t.id == song)) {
+        Some(i) => i,
+        None => songs.iter().position(|t| t.id == song)?,
     };
-    // A long list is cut around the chosen song, so that it stays in the queue.
+    cut(songs, start)
+}
+
+/// What a whole list plays, from its first song.
+pub fn queue_list(lib: &Library, list: &str) -> Option<Queue> {
+    cut(songs_of(lib, list)?, 0)
+}
+
+/// A long list is cut around the chosen song, so that it stays in the queue.
+fn cut(songs: Vec<&Track>, start: usize) -> Option<Queue> {
     let from = start.saturating_sub(MAX_SONGS / 2);
     let songs: Vec<String> = songs.into_iter().skip(from).take(MAX_SONGS).map(|t| t.id.clone()).collect();
     if songs.is_empty() {
         return None;
     }
-    Some(Queue { songs, start: start - from })
+    Some(Queue { songs, start: start.saturating_sub(from) })
 }

@@ -52,7 +52,7 @@ passes text in:
 | `state` | | `{dirty, revision, songs}` |
 | `car_children` | `parent`, `page`, `page_size` | `{nodes, total}`: a page of a car's list |
 | `car_search` | `text` | rows of the songs found |
-| `car_queue` | `id` | `{songs, start}`: what choosing a row plays |
+| `car_queue` | `id` (a song row) or `list` (a whole list) | `{songs, start}`: what it plays |
 
 Only `crates/ffi/src/android.rs` and `crates/ffi/src/c.rs` use `unsafe`: naming the functions for C and Java,
 and taking and giving back C strings.

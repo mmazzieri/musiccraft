@@ -125,14 +125,18 @@ pub enum Request {
     CarSearch {
         text: String,
     },
-    /// What choosing a car's row plays: `{songs, start}`.
+    /// What choosing a car's song row (`id`), or playing a whole list (`list`), plays:
+    /// `{songs, start}`.
     CarQueue {
+        #[serde(default)]
         id: String,
+        #[serde(default)]
+        list: Option<String>,
     },
 }
 
 fn page_size() -> usize {
-    crate::car::MAX_PAGE
+    crate::car::PAGE
 }
 
 /// The open library of a phone.
@@ -232,8 +236,12 @@ impl Session {
                     .map_err(text)?
             }
             Request::CarSearch { text: words } => serde_json::to_value(car::search(lib, &words)).map_err(text)?,
-            Request::CarQueue { id } => {
-                serde_json::to_value(car::queue(lib, &id).ok_or("there is nothing to play there")?).map_err(text)?
+            Request::CarQueue { id, list } => {
+                let queue = match list {
+                    Some(list) => car::queue_list(lib, &list),
+                    None => car::queue(lib, &id),
+                };
+                serde_json::to_value(queue.ok_or("there is nothing to play there")?).map_err(text)?
             }
         })
     }
