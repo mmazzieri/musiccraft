@@ -75,6 +75,13 @@ brew install xcodegen
 cd mobile/ios && xcodegen generate && open MusicCraft.xcodeproj
 ```
 
+To try the Android app, it goes through Google Play's internal testing track: the `Play internal
+testing` workflow builds the bundle signed with the upload key and sends it there, for every change
+on `main` and by hand on any branch (Actions › Play internal testing › Run workflow), and the
+testers get it as an update from Play. The secrets it needs are listed at the top of
+`.github/workflows/play.yml`; the first bundle of a new app is uploaded by hand in Play Console,
+from the workflow's artifact.
+
 Xcode builds the Rust library itself (`mobile/ios/build-rust.sh`). To run on an iPhone, choose a team in
 Signing & Capabilities. The `Mobile` workflow builds both apps on every change to them, and keeps the
 Android build as an artifact.
