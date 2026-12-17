@@ -16,6 +16,7 @@ on:
       - "mobile/android/**"
       - "crates/ffi/**"
       - "crates/library/**"
+      - "Cargo.toml"
       - "Cargo.lock"
   workflow_dispatch:
     inputs:
