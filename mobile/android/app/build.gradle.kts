@@ -24,22 +24,43 @@ val buildRust by tasks.registering(Exec::class) {
     outputs.dir(out)
 }
 
+// The version people see is the workspace's; the number Play needs grows with every build the
+// Play workflow makes (MUSICCRAFT_VERSION_CODE), and is 1 for a build on a computer.
+val workspaceVersion = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
+    .find(repository.resolve("Cargo.toml").readText())?.groupValues?.get(1) ?: "0.0.0"
+
+// A build for Play is signed with the upload key, which the Play workflow writes from the
+// repository's secrets; without it the release build is left unsigned.
+val uploadKeystore = System.getenv("PLAY_UPLOAD_KEYSTORE_FILE")?.let(::file)?.takeIf { it.isFile }
+
 android {
     namespace = "it.mauromazzieri.musiccraft"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "it.mauromazzieri.musiccraft"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        versionCode = System.getenv("MUSICCRAFT_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = workspaceVersion
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    signingConfigs {
+        if (uploadKeystore != null) {
+            create("upload") {
+                storeFile = uploadKeystore
+                storePassword = System.getenv("PLAY_UPLOAD_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PLAY_UPLOAD_KEY_ALIAS")
+                keyPassword = System.getenv("PLAY_UPLOAD_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
         }
     }
 
