@@ -1,6 +1,6 @@
 //! The requests a phone app makes, and what each one answers.
 
-use crate::done;
+use crate::{car, done};
 use musiccraft_library::model::{Info, Presence, Track};
 use musiccraft_library::query::{self, Search, Sort};
 use musiccraft_library::scan::ScanResult;
@@ -113,6 +113,30 @@ pub enum Request {
     },
     /// Whether something is unsaved, and a number that grows with every change.
     State,
+    /// A page of the rows a car's screen shows in a list (`crate::car`): `{nodes, total}`.
+    CarChildren {
+        parent: String,
+        #[serde(default)]
+        page: usize,
+        #[serde(default = "page_size")]
+        page_size: usize,
+    },
+    /// The songs on the phone that a search finds, as rows of a car's list.
+    CarSearch {
+        text: String,
+    },
+    /// What choosing a car's song row (`id`), or playing a whole list (`list`), plays:
+    /// `{songs, start}`.
+    CarQueue {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        list: Option<String>,
+    },
+}
+
+fn page_size() -> usize {
+    crate::car::PAGE
 }
 
 /// The open library of a phone.
@@ -207,6 +231,18 @@ impl Session {
                 done()
             }
             Request::State => json!({ "dirty": lib.is_dirty(), "revision": lib.revision(), "songs": lib.len() }),
+            Request::CarChildren { parent, page, page_size } => {
+                serde_json::to_value(car::children(lib, &parent, page, page_size).ok_or("there is no such list")?)
+                    .map_err(text)?
+            }
+            Request::CarSearch { text: words } => serde_json::to_value(car::search(lib, &words)).map_err(text)?,
+            Request::CarQueue { id, list } => {
+                let queue = match list {
+                    Some(list) => car::queue_list(lib, &list),
+                    None => car::queue(lib, &id),
+                };
+                serde_json::to_value(queue.ok_or("there is nothing to play there")?).map_err(text)?
+            }
         })
     }
 }
@@ -231,7 +267,7 @@ fn found(lib: &mut Library, files: Vec<FoundFile>) -> usize {
     lib.apply_scan(scan)
 }
 
-fn playlist_songs<'a>(lib: &'a Library, list: &Playlist) -> Vec<&'a Track> {
+pub(crate) fn playlist_songs<'a>(lib: &'a Library, list: &Playlist) -> Vec<&'a Track> {
     match &list.smart {
         Some(rules) => rules.select(lib.tracks(), now_ms()),
         None => list

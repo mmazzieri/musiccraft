@@ -61,8 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -126,20 +124,7 @@ class MainActivity : ComponentActivity() {
     /** Plays `ids` from `start`, the songs that are on this phone. */
     private fun play(ids: List<String>, start: Int) {
         val c = controller ?: return
-        val songs = MusicLibrary.state.value.songs
-        val items = ArrayList<MediaItem>()
-        var first = 0
-        ids.forEachIndexed { i, id ->
-            val song = songs[id] ?: return@forEachIndexed
-            val uri = MusicLibrary.uriOf(song) ?: return@forEachIndexed
-            if (i == start) first = items.size
-            val meta = MediaMetadata.Builder()
-                .setTitle(song.title)
-                .setArtist(song.artist)
-                .setAlbumTitle(song.album)
-                .build()
-            items.add(MediaItem.Builder().setMediaId(song.id).setUri(uri).setMediaMetadata(meta).build())
-        }
+        val (items, first) = MusicLibrary.mediaItems(ids, start)
         if (items.isEmpty()) return
         c.setMediaItems(items, first, 0)
         c.prepare()

@@ -27,4 +27,6 @@
     <string name="unknown_artist">Unknown artist</string>
     <string name="unknown_album">Unknown album</string>
     <string name="unreadable">Some files could not be read: %1$s</string>
+    <string name="artists">Artists</string>
+    <string name="car_no_folder">Open MusicCraft on the phone and choose the folder</string>
 </resources>
