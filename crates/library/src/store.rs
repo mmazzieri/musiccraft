@@ -166,8 +166,8 @@ impl Library {
     }
 
     /// A library without a folder: its catalogue files go in and out as bytes, through
-    /// [`Library::load_bytes`], [`Library::unsaved`] and [`Library::mark_saved`]. The phone apps
-    /// use it (`crates/ffi`); their own code reads and writes the shared folder. Nothing here
+    /// [`Library::load_bytes`], [`Library::unsaved`] and [`Library::mark_saved`]. The phone app
+    /// (WrenMatch) uses it; its own code reads and writes the shared folder. Nothing here
     /// touches a file: the methods that would ([`Library::save`], [`Library::refresh`],
     /// [`Library::edit`], [`Library::file`]) are not for it.
     pub fn detached(device: &str, device_name: &str) -> Library {

@@ -7,7 +7,7 @@ targets = [
     "aarch64-pc-windows-msvc",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
-    # The phone apps' library (crates/ffi).
+    # The phones, for crates/library, which WrenMatch builds there.
     "aarch64-linux-android",
     "x86_64-linux-android",
     "aarch64-apple-ios",
