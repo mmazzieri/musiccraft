@@ -72,9 +72,10 @@ app, and it is not affiliated with ArtCraft, Apple or Spotify. Other projects us
 
 ## On phones
 
-`mobile/` holds the first Android and iOS apps: they open the same shared folder, show albums, songs and
-playlists, play the songs whose file is on the phone in the background, and count plays, love and ratings
-like a computer does. There are no packages yet: build them as [docs/mobile.md](docs/mobile.md) says.
+[WrenMatch](https://github.com/mmazzieri/WrenMatch) is the phone app, for Android and iOS: it opens the same
+shared folder, shows albums, songs and playlists, plays the songs whose file is on the phone in the
+background, and counts plays, love and ratings like a computer does. It is a project of its own, on this
+library: see [docs/mobile.md](docs/mobile.md).
 
 ## What it does not do
 
